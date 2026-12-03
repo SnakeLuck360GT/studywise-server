@@ -50,6 +50,7 @@ Everything it keeps (accounts, keys, published weeks) is in the `studywise-data`
 | `PUBLIC_URL` | | The address people open. With `https://`, logins use secure cookies. |
 | `MAX_UPLOAD_MB` | 300 | Largest week that can be published. |
 | `UPLOADS_PER_DAY` | 60 | Weeks one person can publish in a day. |
+| `MAX_AVATAR_MB` | 5 | Largest profile picture (the app's leaderboards). |
 | `SIGNUPS_PER_DAY` | 5 | New accounts from one address in a day. |
 | `TRUST_PROXY` | 1 | Read the visitor's address from `X-Forwarded-For`. Set to `0` if nothing is in front of the server, so it can't be faked. |
 
@@ -132,6 +133,9 @@ Everything except `/api/stats`, `/api/signup` and `/api/login` needs a session (
 | `GET /api/app/me` | Whose key this is |
 | `POST /api/app/profile` | `{xp, level, weeks: {"2026-W49": xp}, avatar, banner, nameStyle, pet, visible}`: the app's level and experience for the profile leaderboards |
 | `GET /api/app/leaderboard` | The profile leaderboards: `all` (by experience), `weekly` (experience this ISO week, UTC), and `lastWeek.winners`, whose app then gives them bonus coins |
+| `POST /api/app/avatar` | Your profile picture for the leaderboards (body `image/png`, `image/jpeg`, `image/webp` or `image/gif`, up to `MAX_AVATAR_MB`, default 5). It's shown when the app reports `avatar: "upload"` |
+| `DELETE /api/app/avatar` | Remove it |
+| `GET /api/app/avatars/:name` | Someone's picture, if you can see them on the leaderboards (`picture` in the leaderboard is its version) |
 | `GET /api/requests[?courseId=]` | Weeks people have asked for: open ones (most votes first), then ones done in the last 30 days |
 | `POST /api/requests` | `{number, courseId \| course: {name, module, level}}` asks for a week (1–12, not reading week 6), `{kind: "write", weekId}` for the rest of a published week. Asking for one already asked for is a vote. `409` when it's on the marketplace already |
 | `POST /api/requests/:id/vote` | `{on}` |

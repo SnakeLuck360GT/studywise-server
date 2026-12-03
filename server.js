@@ -42,6 +42,7 @@ const COOKIE = SECURE ? "__Host-session" : "session";
 
 await mkdir(config.weeksDir, { recursive: true });
 await mkdir(config.requestsDir, { recursive: true });
+await mkdir(config.avatarsDir, { recursive: true });
 const cloud = openCloud(config.cloudDir);
 const events = openEvents(config.dataDir);
 const quotaOf = (u) => (typeof u?.cloudQuota === "number" ? u.cloudQuota : config.cloudQuotaBytes);
@@ -108,6 +109,18 @@ function weekKey(d) {
 }
 
 const RARITIES = ["common", "rare", "epic", "legendary", "mythical"];
+
+// Profile pictures: a file per account (usernames are already safe file names), only real pictures.
+const avatarFile = (name) => path.join(config.avatarsDir, name);
+
+/** What kind of picture these bytes are (by their first bytes, not what the sender says), or null. */
+function imageType(b) {
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (b.length >= 6 && /^GIF8[79]a$/.test(b.subarray(0, 6).toString("latin1"))) return "image/gif";
+  if (b.length >= 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  return null;
+}
 
 /** What the app reports for the leaderboards, checked. */
 function cleanProfile(body) {
@@ -859,6 +872,7 @@ async function adminRoutes(req, res, p, m) {
         return ids;
       });
       for (const id of gone) await rm(weekFile(id), { force: true });
+      await rm(avatarFile(name), { force: true });
       cloud.remove(name);
       console.log(`${me.name} deleted ${name} and ${gone.length} weeks`);
       events.log(me.name, "account-delete", name, { weeks: gone.length });
@@ -1411,6 +1425,8 @@ async function api(req, res, url) {
       level: u.profile.level,
       weekXp: u.weekXp?.[week] ?? 0,
       avatar: u.profile.avatar,
+      // Their uploaded picture's version (fetch /api/app/avatars/:name), when that's the picture they use.
+      picture: u.profile.avatar === "upload" && u.picture ? u.picture.v : null,
       banner: u.profile.banner,
       nameStyle: u.profile.nameStyle,
       pet: u.profile.pet ?? null,
@@ -1422,6 +1438,47 @@ async function api(req, res, url) {
       all: shown.filter((u) => u.profile.xp > 0).sort((a, b) => b.profile.xp - a.profile.xp || a.name.localeCompare(b.name)).slice(0, 100).map(view),
       weekly: shown.filter((u) => (u.weekXp?.[week] ?? 0) > 0).sort((a, b) => b.weekXp[week] - a.weekXp[week] || a.name.localeCompare(b.name)).slice(0, 100).map(view),
       lastWeek: top > 0 ? { week: lastWeek, winners: shown.filter((u) => (u.weekXp?.[lastWeek] ?? 0) === top).map((u) => u.name) } : null,
+    });
+  }
+  // Your profile picture, for the leaderboards: up to MAX_AVATAR_MB, PNG, JPEG, WebP or GIF. Sending another replaces it.
+  if (p === "/api/app/avatar" && m === "POST") {
+    // An image type, which a browser can't send from another site without asking first.
+    if (!req.headers["content-type"]?.startsWith("image/")) throw new HttpError(415, "Send the picture as image/png, image/jpeg, image/webp or image/gif");
+    const body = await readBody(req, config.maxAvatarBytes, "Profile pictures");
+    const type = imageType(body);
+    if (!type) throw new HttpError(400, "That isn't a PNG, JPEG, WebP or GIF picture");
+    const temp = `${avatarFile(me.name)}.${newId()}.tmp`;
+    await writeFile(temp, body);
+    await rename(temp, avatarFile(me.name));
+    const picture = { type, size: body.length, v: createHash("sha256").update(body).digest("hex").slice(0, 16), at: new Date().toISOString() };
+    await db.update((d) => {
+      d.users.find((u) => u.name === me.name).picture = picture;
+    });
+    return json(res, 200, { picture: picture.v });
+  }
+  if (p === "/api/app/avatar" && m === "DELETE") {
+    await rm(avatarFile(me.name), { force: true });
+    await db.update((d) => {
+      delete d.users.find((u) => u.name === me.name).picture;
+    });
+    return json(res, 200, { ok: true });
+  }
+  // Someone's picture, for people who can see them on the leaderboards (or their own).
+  const avatarMatch = p.match(/^\/api\/app\/avatars\/([a-z0-9_-]{2,32})$/);
+  if (avatarMatch && m === "GET") {
+    const u = (await db.read()).users.find((x) => x.name === avatarMatch[1]);
+    const visible = u && (u.name === me.name || (u.profile?.visible !== false && !u.hideFromLeaderboard && !u.suspended));
+    if (!visible || !u.picture) throw new HttpError(404, "No picture");
+    let bytes;
+    try {
+      bytes = await readFile(avatarFile(u.name));
+    } catch {
+      throw new HttpError(404, "No picture");
+    }
+    return send(res, 200, bytes, u.picture.type, {
+      "cache-control": "private, max-age=86400",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
     });
   }
 

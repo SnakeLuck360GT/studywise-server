@@ -479,11 +479,34 @@ describe("site and app", () => {
     assert.deepEqual([c.me, c.avatar, c.banner, c.nameStyle, c.pet.species], [true, "fox", "ocean", "mint", "otter"]);
     const d = r.all.find((p) => p.name === "xpdev");
     assert.deepEqual([d.avatar, d.banner], ["owl", "plain"]);
-    // Off the leaderboards: gone for everyone.
-    await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120 }, visible: false });
+    // A profile picture: only real pictures, up to the limit, shown once the app says it's the one in use.
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 1)]);
+    const up = (who, body, type = "image/png") => call("/api/app/avatar", { method: "POST", key: who.key, body, type });
+    assert.equal((await up(cleo, Buffer.from("<svg onload=alert(1)>"), "image/svg+xml")).status, 400);
+    assert.equal((await up(cleo, png, "text/plain")).status, 415);
+    assert.equal((await up(cleo, Buffer.concat([png, Buffer.alloc(5_000_001)]))).status, 413);
+    const pic = await up(cleo, png);
+    assert.equal(pic.status, 200);
+    assert.equal(r.all.find((p) => p.name === "xpcleo").picture, null);
+    await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120, [last]: 400 }, avatar: "upload" });
+    const withPic = (await call("/api/app/leaderboard", { key: dev.key })).data.all.find((p) => p.name === "xpcleo");
+    assert.equal(withPic.picture, pic.data.picture);
+    const got = await call("/api/app/avatars/xpcleo", { key: dev.key });
+    assert.equal(got.status, 200);
+    assert.equal(got.res.headers.get("content-type"), "image/png");
+    assert.equal(got.res.headers.get("x-content-type-options"), "nosniff");
+    assert.ok(got.data.equals(png));
+    assert.equal((await call("/api/app/avatars/xpdev", { key: dev.key })).status, 404);
+    assert.equal((await call("/api/app/avatars/xpcleo")).status, 401);
+    // Off the leaderboards: gone for everyone, picture too.
+    await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120 }, avatar: "upload", visible: false });
+    assert.equal((await call("/api/app/avatars/xpcleo", { key: dev.key })).status, 404);
+    assert.equal((await call("/api/app/avatars/xpcleo", { key: cleo.key })).status, 200);
     const after = (await call("/api/app/leaderboard", { key: dev.key })).data;
     assert.ok(!after.all.some((p) => p.name === "xpcleo"));
     assert.deepEqual(after.lastWeek.winners, ["xpdev"]);
+    assert.equal((await call("/api/app/avatar", { method: "DELETE", key: cleo.key })).status, 200);
+    assert.equal((await call("/api/app/avatars/xpcleo", { key: cleo.key })).status, 404);
   });
 
   it("lets an admin control sign-ups, suspend people, handle reports, and see activity and trends", async () => {
