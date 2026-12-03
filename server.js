@@ -95,6 +95,48 @@ function sessionCookie(token, maxAgeMs) {
 const weekFile = (id) => path.join(config.weeksDir, `${id}.studyweek`);
 const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 
+// Profile leaderboards
+
+/** The ISO week (UTC, starting Monday) a time is in, like 2026-W49. The app names weeks the same way. */
+function weekKey(d) {
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const year = t.getUTCFullYear();
+  const week = Math.ceil(((t.getTime() - Date.UTC(year, 0, 1)) / DAY_MS + 1) / 7);
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}
+
+const RARITIES = ["common", "rare", "epic", "legendary", "mythical"];
+
+/** What the app reports for the leaderboards, checked. */
+function cleanProfile(body) {
+  const int = (v, max, what) => {
+    const x = Number(v);
+    if (!Number.isInteger(x) || x < 0 || x > max) throw new HttpError(400, `${what} isn't a sensible number`);
+    return x;
+  };
+  const id = (v, fallback) => (typeof v === "string" && /^[a-z]{1,30}$/.test(v) ? v : fallback);
+  const avatar = typeof body.avatar === "string" && /^(pet:)?[a-z]{1,30}$/.test(body.avatar) ? body.avatar : "owl";
+  const pet = body.pet && typeof body.pet === "object" && /^[a-z]{1,30}$/.test(body.pet.species) && RARITIES.includes(body.pet.rarity) ? { species: body.pet.species, rarity: body.pet.rarity } : null;
+  const weeks = {};
+  for (const [k, v] of Object.entries(body.weeks && typeof body.weeks === "object" ? body.weeks : {}).slice(0, 4)) {
+    if (/^\d{4}-W\d{2}$/.test(k)) weeks[k] = int(v, 1_000_000, "This week's experience");
+  }
+  return {
+    profile: {
+      visible: body.visible !== false,
+      xp: int(body.xp, 100_000_000, "Experience"),
+      level: Math.max(1, int(body.level, 10_000, "Level")),
+      avatar,
+      banner: id(body.banner, "plain"),
+      nameStyle: id(body.nameStyle, "plain"),
+      pet,
+    },
+    weeks,
+  };
+}
+
 // Views: what the app and the account page see.
 
 function weekView(w, me) {
@@ -1341,6 +1383,47 @@ async function api(req, res, url) {
     return json(res, 200, { ok: true });
   }
   if (p === "/api/app/me" && m === "GET") return json(res, 200, { user: { name: me.name, owner: Boolean(me.owner) } });
+
+  // The app's profile leaderboards: level and experience, all time and this week. The app sends its numbers; the
+  // week's top earner gets bonus coins in the app when they next look (the app keeps track of what it has claimed).
+  if (p === "/api/app/profile" && m === "POST") {
+    const body = await readJson(req);
+    const profile = cleanProfile(body);
+    await db.update((d) => {
+      const u = d.users.find((x) => x.name === me.name);
+      u.profile = { ...profile.profile, updatedAt: new Date().toISOString() };
+      // Keep the last dozen weeks; a week is only ever raised by a later report of it.
+      const weeks = { ...(u.weekXp ?? {}), ...profile.weeks };
+      u.weekXp = Object.fromEntries(Object.entries(weeks).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 12));
+    });
+    return json(res, 200, { ok: true });
+  }
+  if (p === "/api/app/leaderboard" && m === "GET") {
+    const data = await db.read();
+    const now = new Date();
+    const week = weekKey(now);
+    const lastWeek = weekKey(new Date(now.getTime() - 7 * DAY_MS));
+    const shown = data.users.filter((u) => u.profile && u.profile.visible !== false && !u.hideFromLeaderboard && !u.suspended);
+    const view = (u) => ({
+      name: u.name,
+      me: u.name === me.name,
+      xp: u.profile.xp,
+      level: u.profile.level,
+      weekXp: u.weekXp?.[week] ?? 0,
+      avatar: u.profile.avatar,
+      banner: u.profile.banner,
+      nameStyle: u.profile.nameStyle,
+      pet: u.profile.pet ?? null,
+    });
+    const top = Math.max(0, ...shown.map((u) => u.weekXp?.[lastWeek] ?? 0));
+    return json(res, 200, {
+      me: me.name,
+      week,
+      all: shown.filter((u) => u.profile.xp > 0).sort((a, b) => b.profile.xp - a.profile.xp || a.name.localeCompare(b.name)).slice(0, 100).map(view),
+      weekly: shown.filter((u) => (u.weekXp?.[week] ?? 0) > 0).sort((a, b) => b.weekXp[week] - a.weekXp[week] || a.name.localeCompare(b.name)).slice(0, 100).map(view),
+      lastWeek: top > 0 ? { week: lastWeek, winners: shown.filter((u) => (u.weekXp?.[lastWeek] ?? 0) === top).map((u) => u.name) } : null,
+    });
+  }
 
   // Admins mark weeks of a course as having no content (no lectures that week): nobody asks for them or is given them.
   const noContentMatch = p.match(/^\/api\/courses\/([0-9a-f]{16})\/no-content$/);

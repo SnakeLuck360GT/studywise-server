@@ -456,6 +456,36 @@ describe("site and app", () => {
     assert.equal((await call("/api/leaderboard")).status, 401);
   });
 
+  it("keeps the app's profile leaderboards, this week and all time, and names last week's winner", async () => {
+    const cleo = await account("xpcleo");
+    const dev = await account("xpdev");
+    const key = (d) => {
+      const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+      t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
+      return `${t.getUTCFullYear()}-W${String(Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7)).padStart(2, "0")}`;
+    };
+    const week = key(new Date());
+    const last = key(new Date(Date.now() - 7 * 86400000));
+    const send = (who, body) => call("/api/app/profile", { method: "POST", key: who.key, body });
+    assert.equal((await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120, [last]: 400 }, avatar: "fox", banner: "ocean", nameStyle: "mint", pet: { species: "otter", rarity: "rare" } })).status, 200);
+    assert.equal((await send(dev, { xp: 1500, level: 8, weeks: { [week]: 60, [last]: 150 }, avatar: "javascript:alert(1)", banner: "<b>" })).status, 200);
+    assert.equal((await send(dev, { xp: -5, level: 1 })).status, 400);
+    const r = (await call("/api/app/leaderboard", { key: cleo.key })).data;
+    assert.equal(r.week, week);
+    assert.deepEqual(r.all.map((p) => p.name).filter((n) => n.startsWith("xp")), ["xpdev", "xpcleo"]);
+    assert.deepEqual(r.weekly.map((p) => p.name).filter((n) => n.startsWith("xp")), ["xpcleo", "xpdev"]);
+    assert.deepEqual(r.lastWeek, { week: last, winners: ["xpcleo"] });
+    const c = r.all.find((p) => p.name === "xpcleo");
+    assert.deepEqual([c.me, c.avatar, c.banner, c.nameStyle, c.pet.species], [true, "fox", "ocean", "mint", "otter"]);
+    const d = r.all.find((p) => p.name === "xpdev");
+    assert.deepEqual([d.avatar, d.banner], ["owl", "plain"]);
+    // Off the leaderboards: gone for everyone.
+    await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120 }, visible: false });
+    const after = (await call("/api/app/leaderboard", { key: dev.key })).data;
+    assert.ok(!after.all.some((p) => p.name === "xpcleo"));
+    assert.deepEqual(after.lastWeek.winners, ["xpdev"]);
+  });
+
   it("lets an admin control sign-ups, suspend people, handle reports, and see activity and trends", async () => {
     const boss = await account("modboss");
     const pub = await account("modauthor");

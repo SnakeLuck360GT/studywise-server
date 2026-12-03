@@ -130,6 +130,8 @@ Everything except `/api/stats`, `/api/signup` and `/api/login` needs a session (
 | `GET /api/mine` | Weeks you've published |
 | `POST /api/similar` | `{v, sig, hashes, course, module, week}`: published weeks made from the same material, or the same week of a similar course |
 | `GET /api/app/me` | Whose key this is |
+| `POST /api/app/profile` | `{xp, level, weeks: {"2026-W49": xp}, avatar, banner, nameStyle, pet, visible}`: the app's level and experience for the profile leaderboards |
+| `GET /api/app/leaderboard` | The profile leaderboards: `all` (by experience), `weekly` (experience this ISO week, UTC), and `lastWeek.winners`, whose app then gives them bonus coins |
 | `GET /api/requests[?courseId=]` | Weeks people have asked for: open ones (most votes first), then ones done in the last 30 days |
 | `POST /api/requests` | `{number, courseId \| course: {name, module, level}}` asks for a week (1–12, not reading week 6), `{kind: "write", weekId}` for the rest of a published week. Asking for one already asked for is a vote. `409` when it's on the marketplace already |
 | `POST /api/requests/:id/vote` | `{on}` |
