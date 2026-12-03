@@ -145,10 +145,37 @@ function cleanProfile(body) {
       banner: id(body.banner, "plain"),
       nameStyle: id(body.nameStyle, "plain"),
       pet,
+      ...(body.stats && typeof body.stats === "object" ? { stats: cleanStats(body.stats, int) } : {}),
     },
     weeks,
   };
 }
+
+/** The summary of someone's studying that others see on their profile: counts, achievements, pets found, the last 12 weeks. */
+function cleanStats(b, int) {
+  const n = (k, max = 10_000_000) => (b[k] === undefined ? 0 : int(b[k], max, k));
+  const list = (v, max) => (Array.isArray(v) ? v.slice(0, max) : []);
+  return {
+    topics: n("topics"),
+    weeks: n("weeks"),
+    decks: n("decks"),
+    reviews: n("reviews"),
+    bestStreak: n("bestStreak", 100_000),
+    weeklyWins: n("weeklyWins", 100_000),
+    shares: n("shares"),
+    downloads: n("downloads"),
+    achievements: [...new Set(list(b.achievements, 200).filter((a) => typeof a === "string" && /^[a-z0-9_]{1,40}$/.test(a)))],
+    pets: list(b.pets, 100)
+      .filter((p) => p && typeof p === "object" && /^[a-z]{1,30}$/.test(p.species) && RARITIES.includes(p.rarity))
+      .map((p) => ({ species: p.species, rarity: p.rarity, count: Math.max(1, Math.min(10_000, Math.floor(Number(p.count) || 1))) })),
+    history: list(b.history, 12)
+      .filter((h) => h && typeof h === "object" && /^\d{4}-W\d{2}$/.test(h.week))
+      .map((h) => ({ week: h.week, start: typeof h.start === "string" && !Number.isNaN(Date.parse(h.start)) ? new Date(h.start).toISOString() : null, xp: int(h.xp, 1_000_000, "A week's experience"), reviews: int(h.reviews, 1_000_000, "A week's reviews") })),
+  };
+}
+
+/** Whether `u` shows on the leaderboards, and so has a profile others can open (always to themselves). */
+const onBoards = (u, me) => Boolean(u && (u.name === me.name || (u.profile?.visible !== false && !u.hideFromLeaderboard && !u.suspended)));
 
 // Views: what the app and the account page see.
 
@@ -1462,6 +1489,29 @@ async function api(req, res, url) {
       delete d.users.find((u) => u.name === me.name).picture;
     });
     return json(res, 200, { ok: true });
+  }
+  // Someone's profile, opened from the leaderboard: their look, level and the stats summary their app sends.
+  const playerMatch = p.match(/^\/api\/app\/players\/([a-z0-9_-]{2,32})$/);
+  if (playerMatch && m === "GET") {
+    const u = (await db.read()).users.find((x) => x.name === playerMatch[1]);
+    if (!onBoards(u, me) || !u.profile) throw new HttpError(404, "That person isn't on the leaderboards");
+    const week = weekKey(new Date());
+    return json(res, 200, {
+      player: {
+        name: u.name,
+        me: u.name === me.name,
+        joined: u.createdAt,
+        xp: u.profile.xp,
+        level: u.profile.level,
+        weekXp: u.weekXp?.[week] ?? 0,
+        avatar: u.profile.avatar,
+        picture: u.profile.avatar === "upload" && u.picture ? u.picture.v : null,
+        banner: u.profile.banner,
+        nameStyle: u.profile.nameStyle,
+        pet: u.profile.pet ?? null,
+        stats: u.profile.stats ?? null,
+      },
+    });
   }
   // Someone's picture, for people who can see them on the leaderboards (or their own).
   const avatarMatch = p.match(/^\/api\/app\/avatars\/([a-z0-9_-]{2,32})$/);

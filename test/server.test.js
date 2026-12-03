@@ -498,10 +498,21 @@ describe("site and app", () => {
     assert.ok(got.data.equals(png));
     assert.equal((await call("/api/app/avatars/xpdev", { key: dev.key })).status, 404);
     assert.equal((await call("/api/app/avatars/xpcleo")).status, 401);
+    // Their profile, from the leaderboard: the stats their app sent, cleaned.
+    await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120, [last]: 400 }, avatar: "upload", stats: { topics: 12, weeks: 3, decks: 5, reviews: 340, bestStreak: 6, weeklyWins: 1, shares: 2, downloads: 9, achievements: ["first_topic", "<script>", "first_week"], pets: [{ species: "fox", rarity: "rare", count: 2 }, { species: "x", rarity: "nope" }], history: [{ week, start: new Date().toISOString(), xp: 120, reviews: 40 }] } });
+    const prof = (await call("/api/app/players/xpcleo", { key: dev.key })).data.player;
+    assert.deepEqual([prof.name, prof.level, prof.picture, prof.stats.topics, prof.stats.weeklyWins], ["xpcleo", 6, pic.data.picture, 12, 1]);
+    assert.deepEqual(prof.stats.achievements, ["first_topic", "first_week"]);
+    assert.deepEqual(prof.stats.pets, [{ species: "fox", rarity: "rare", count: 2 }]);
+    assert.equal(prof.stats.history[0].xp, 120);
+    assert.equal((await call("/api/app/players/nobodyhere", { key: dev.key })).status, 404);
+    assert.equal((await call("/api/app/players/xpcleo")).status, 401);
     // Off the leaderboards: gone for everyone, picture too.
     await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120 }, avatar: "upload", visible: false });
     assert.equal((await call("/api/app/avatars/xpcleo", { key: dev.key })).status, 404);
     assert.equal((await call("/api/app/avatars/xpcleo", { key: cleo.key })).status, 200);
+    assert.equal((await call("/api/app/players/xpcleo", { key: dev.key })).status, 404);
+    assert.equal((await call("/api/app/players/xpcleo", { key: cleo.key })).status, 200);
     const after = (await call("/api/app/leaderboard", { key: dev.key })).data;
     assert.ok(!after.all.some((p) => p.name === "xpcleo"));
     assert.deepEqual(after.lastWeek.winners, ["xpdev"]);

@@ -136,6 +136,7 @@ Everything except `/api/stats`, `/api/signup` and `/api/login` needs a session (
 | `POST /api/app/avatar` | Your profile picture for the leaderboards (body `image/png`, `image/jpeg`, `image/webp` or `image/gif`, up to `MAX_AVATAR_MB`, default 5). It's shown when the app reports `avatar: "upload"` |
 | `DELETE /api/app/avatar` | Remove it |
 | `GET /api/app/avatars/:name` | Someone's picture, if you can see them on the leaderboards (`picture` in the leaderboard is its version) |
+| `GET /api/app/players/:name` | Someone's profile, opened from the leaderboard: their look and level, and the stats summary their app sent with `/api/app/profile` (`stats`: counts, achievements, pets found, the last 12 weeks). Only for people you can see on the leaderboards |
 | `GET /api/requests[?courseId=]` | Weeks people have asked for: open ones (most votes first), then ones done in the last 30 days |
 | `POST /api/requests` | `{number, courseId \| course: {name, module, level}}` asks for a week (1–12, not reading week 6), `{kind: "write", weekId}` for the rest of a published week. Asking for one already asked for is a vote. `409` when it's on the marketplace already |
 | `POST /api/requests/:id/vote` | `{on}` |
