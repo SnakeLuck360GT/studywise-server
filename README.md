@@ -14,7 +14,9 @@ People make an account on the site, then make an API key on their account page (
 
 ## Terms of use
 
-The terms are at `/terms` (`public/terms.html`), versioned by `TERMS_VERSION` in `lib/terms.js`. Signing up needs them ticked (`acceptTerms: true`). An account that hasn't accepted the current version (older accounts, or everyone after the version is bumped) is sent to `/terms` on the site, and every API call from the app answers `403 {error, terms: {version, url}}` until they accept, on the site or from the app (`POST /api/terms`). Only reading and accepting them, `/api/me`, logging out, the password and API keys work before that. Admins have to accept them too. Each acceptance is kept on the account (version, time, IP, site or app) and in the activity log.
+The terms are at `/terms` (`public/terms.html`), versioned by `TERMS_VERSION` in `lib/terms.js`. **They're off until an admin switches them on** (Admin → Settings → Terms of use): until then nobody is asked, sign-up has no tick box, there's no footer link, and nothing is locked.
+
+Switched on, signing up needs them ticked (`acceptTerms: true`), and an account that hasn't accepted the current version (admins too) is sent to `/terms` on the site, while every API call from the app answers `403 {error, terms: {version, url}}` until they accept, on the site or in the app (`POST /api/terms`; the app shows them itself). Only reading and accepting them, `/api/me`, `/api/app/me`, logging out, the password and API keys work before that. Each acceptance is kept on the account (version, time, IP, site or app; shown on the person's admin page) and in the activity log.
 
 When the terms change in a way people should agree to again, edit `public/terms.html` and bump `TERMS_VERSION` to the same date.
 
@@ -125,11 +127,11 @@ In Studywise, `http://localhost:3005` works as the marketplace address. Anywhere
 
 ## The API
 
-Everything except `/api/stats`, `/api/signup`, `/api/login` and `GET /api/terms` needs a session (the site) or `Authorization: Bearer swm_…` (the app), and the current terms accepted (otherwise `403` with `terms` in the body).
+Everything except `/api/stats`, `/api/signup`, `/api/login` and `GET /api/terms` needs a session (the site) or `Authorization: Bearer swm_…` (the app), and, when the terms are switched on, the current version accepted (otherwise `403` with `terms` in the body).
 
 | | |
 |---|---|
-| `GET /api/terms` | `{version, url, accepted}`: the terms' current version, and whether you've accepted it (`null` when not logged in) |
+| `GET /api/terms` | `{version, url, required, accepted}`: the terms' current version, whether they're switched on, and whether you're clear (`false` only when they're on and you haven't accepted; `null` when not logged in) |
 | `POST /api/terms` | `{accept: true, version}`: accept them (`409` if `version` isn't the current one) |
 | `GET /api/courses?q=&sort=recent\|popular` | Courses, with their weeks counted and the models used |
 | `GET /api/courses/:id` | A course and its weeks: topics, sections, levels, models, files |

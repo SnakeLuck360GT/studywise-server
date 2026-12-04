@@ -18,7 +18,7 @@ import {
   parseCookies, recordLoginFailure, validPassword, validUsername, verifyPassword,
 } from "./lib/auth.js";
 import { config } from "./lib/config.js";
-import { TERMS_VERSION, needsTerms, termsFree } from "./lib/terms.js";
+import { TERMS_VERSION, needsTerms, termsFree, termsRequired } from "./lib/terms.js";
 import { openDb } from "./lib/db.js";
 import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity } from "./lib/studyweek.js";
 import { betterName, courseKey, likelySameCourse, sameCourse, weekNumber } from "./lib/courses.js";
@@ -286,7 +286,7 @@ async function authenticate(req) {
         if (k) k.lastUsed = new Date().toISOString();
       });
     }
-    return { ...user, via: "key" };
+    return { ...user, via: "key", termsRequired: termsRequired(data) };
   }
   const token = parseCookies(req.headers.cookie)[COOKIE];
   if (!token) return null;
@@ -294,7 +294,7 @@ async function authenticate(req) {
   const data = await db.read();
   const session = data.sessions.find((s) => s.hash === hash && s.expires > Date.now());
   const user = session && data.users.find((u) => u.name === session.user);
-  return user ? { ...user, via: "session", sessionHash: hash } : null;
+  return user ? { ...user, via: "session", sessionHash: hash, termsRequired: termsRequired(data) } : null;
 }
 
 /** Where the terms are, for the message that sends people to them. */
@@ -323,7 +323,6 @@ async function signup(req, res) {
   const body = await readJson(req);
   const name = validUsername(body.name);
   const password = validPassword(body.password);
-  if (body.acceptTerms !== true) throw new HttpError(400, "To make an account, accept the terms of use");
   const hash = await hashPassword(password);
   const ip = clientIp(req);
   const token = newToken();
@@ -340,8 +339,9 @@ async function signup(req, res) {
       inv.usedBy = name;
       inv.usedAt = new Date().toISOString();
     }
+    if (termsRequired(data) && body.acceptTerms !== true) throw new HttpError(400, "To make an account, accept the terms of use");
     data.signups.push({ ip, at: Date.now() });
-    data.users.push({ name, hash, createdAt: new Date().toISOString(), ip, termsAccepted: { version: TERMS_VERSION, at: new Date().toISOString(), ip, via: "signup" } });
+    data.users.push({ name, hash, createdAt: new Date().toISOString(), ip, ...(body.acceptTerms === true ? { termsAccepted: { version: TERMS_VERSION, at: new Date().toISOString(), ip, via: "signup" } } : {}) });
     data.sessions.push({ hash: hashToken(token), user: name, expires: Date.now() + config.sessionMs });
   });
   events.log(name, "signup");
@@ -979,15 +979,18 @@ async function adminRoutes(req, res, p, m) {
   // Who can sign up, invite codes, and the announcement.
   if (p === "/api/admin/settings" && m === "GET") {
     const data = await db.read();
-    return json(res, 200, { signups: signupMode(data), invites: (data.invites ?? []).slice().reverse(), announcement: data.announcement ?? null });
+    return json(res, 200, { signups: signupMode(data), requireTerms: termsRequired(data), termsVersion: TERMS_VERSION, invites: (data.invites ?? []).slice().reverse(), announcement: data.announcement ?? null });
   }
   if (p === "/api/admin/settings" && m === "PATCH") {
     const body = await readJson(req);
-    if (!["open", "invite", "closed"].includes(body.signups)) throw new HttpError(400, "Sign-ups are open, invite or closed");
+    if (body.signups !== undefined && !["open", "invite", "closed"].includes(body.signups)) throw new HttpError(400, "Sign-ups are open, invite or closed");
+    if (body.requireTerms !== undefined && typeof body.requireTerms !== "boolean") throw new HttpError(400, "Say whether the terms are required");
+    if (body.signups === undefined && body.requireTerms === undefined) throw new HttpError(400, "Nothing to change");
     await db.update((d) => {
-      d.settings = { ...(d.settings ?? {}), signups: body.signups };
+      d.settings = { ...(d.settings ?? {}), ...(body.signups !== undefined ? { signups: body.signups } : {}), ...(body.requireTerms !== undefined ? { requireTerms: body.requireTerms } : {}) };
     });
-    events.log(me.name, "signups", null, { mode: body.signups });
+    if (body.signups !== undefined) events.log(me.name, "signups", null, { mode: body.signups });
+    if (body.requireTerms !== undefined) events.log(me.name, body.requireTerms ? "terms-on" : "terms-off", null, { version: TERMS_VERSION });
     return json(res, 200, { ok: true });
   }
   if (p === "/api/admin/invites" && m === "POST") {
@@ -1410,7 +1413,9 @@ async function api(req, res, url) {
   // The terms' current version, and whether you've accepted it (when you're logged in or send a key).
   if (p === "/api/terms" && m === "GET") {
     const who = await authenticate(req);
-    return json(res, 200, { version: TERMS_VERSION, url: termsUrl(req), accepted: who ? !needsTerms(who) : null });
+    const required = who ? who.termsRequired : termsRequired(await db.read());
+    // accepted: false only when they're switched on and you haven't (the app asks then).
+    return json(res, 200, { version: TERMS_VERSION, url: termsUrl(req), required, accepted: who ? !needsTerms(who) : null });
   }
 
   const me = await requireUser(req);

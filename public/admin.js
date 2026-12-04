@@ -550,6 +550,10 @@ const HINTS = { open: "Anyone can make an account on the sign-up page.", invite:
 async function loadSettings() {
   const st = await api("/api/admin/settings");
   setSeg("signup-mode", "mode", st.signups);
+  setSeg("terms-mode", "on", String(st.requireTerms));
+  document.getElementById("terms-hint").textContent = st.requireTerms
+    ? `Everyone, admins too, has to accept the terms (version ${st.termsVersion}) before their account does anything else: on the site, and in the app (it asks, from the version with the terms built in).`
+    : "The terms page is there but nobody is asked to accept it, and nothing is locked.";
   document.getElementById("signup-hint").textContent = HINTS[st.signups];
   document.getElementById("invites-box").hidden = st.signups !== "invite" && !st.invites.length;
   document.getElementById("invite-table").replaceChildren(
@@ -588,6 +592,15 @@ async function loadSettings() {
   }
 }
 seg("signup-mode", "mode", (mode) => void act(() => api("/api/admin/settings", { method: "PATCH", body: { signups: mode } })));
+seg("terms-mode", "on", (on) => {
+  const want = on === "true";
+  if (want && !confirm("Make everyone accept the terms of use? Until they do, their accounts are locked: no sync, marketplace or leaderboards, on the site or in the app. You'll be asked too.")) return void loadSettings();
+  if (!want) return void act(() => api("/api/admin/settings", { method: "PATCH", body: { requireTerms: false } }), "The terms aren't required any more.");
+  // On: you're asked straight away too, so go and accept them.
+  api("/api/admin/settings", { method: "PATCH", body: { requireTerms: true } })
+    .then(() => (location.href = "/terms?next=/admin"))
+    .catch((err) => showError(errorBox, err));
+});
 document.getElementById("invite-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const note = document.getElementById("invite-note");

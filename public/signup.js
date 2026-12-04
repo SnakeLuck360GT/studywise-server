@@ -13,6 +13,13 @@ api("/api/signup-mode")
     form.querySelector("button").disabled = mode === "closed";
   })
   .catch(() => {});
+// The terms tick box, when the terms are switched on.
+api("/api/terms")
+  .then(({ required }) => {
+    document.getElementById("terms-box").hidden = !required;
+    form.terms.required = required;
+  })
+  .catch(() => {});
 const error = document.getElementById("error");
 form.addEventListener("submit", async (e) => {
   e.preventDefault();

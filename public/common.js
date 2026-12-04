@@ -39,8 +39,11 @@ async function showAnnouncement() {
 }
 
 /** The terms, at the bottom of every page. */
-function addFooter() {
+async function addFooter() {
   if (document.querySelector("footer.site")) return;
+  // Only once the terms are switched on.
+  const { required } = await api("/api/terms").catch(() => ({}));
+  if (!required || document.querySelector("footer.site")) return;
   const terms = Object.assign(document.createElement("a"), { href: "/terms", textContent: "Terms of use" });
   const foot = Object.assign(document.createElement("footer"), { className: "site muted small" });
   foot.append("Studywise courses · ", terms);
@@ -50,7 +53,7 @@ function addFooter() {
 /** Log in / Sign up, or Account / Log out, in the header. */
 export async function fillNav() {
   void showAnnouncement();
-  addFooter();
+  void addFooter();
   const nav = document.querySelector("nav.links");
   const me = await currentUser();
   // Logged in without having accepted the current terms: read and accept them first.

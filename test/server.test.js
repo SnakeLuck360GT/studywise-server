@@ -308,49 +308,66 @@ describe("site and app", () => {
     assert.equal((await call(`/api/weeks/${m.data.week.id}`, { method: "DELETE", key: oli.key })).status, 200);
   });
 
-  it("asks everyone to accept the terms: at sign-up, and before anything else for accounts made earlier", async () => {
-    // No account without accepting them.
-    assert.equal((await call("/api/signup", { method: "POST", body: { name: "noterms", password: "correct horse" } })).status, 400);
-    const pat = await account("termspat");
-    const terms = (await call("/api/terms", { key: pat.key })).data;
-    assert.equal(terms.accepted, true);
-    assert.match(terms.url, /\/terms$/);
-    assert.equal((await call("/api/terms")).data.accepted, null);
-    assert.equal((await call("/api/me", { key: pat.key })).data.user.needsTerms, false);
-    // An account from before the terms (or an older version of them): only the terms, who you are, logging out and keys work.
+  it("has terms of use that lock nothing until an admin switches them on, then everyone (admins too) accepts them first", async () => {
     const file = path.join(dir, "db.json");
-    const forget = () => {
+    const forget = (name) => {
       const d = JSON.parse(readFileSync(file, "utf8"));
-      delete d.users.find((u) => u.name === "termspat").termsAccepted;
+      delete d.users.find((u) => u.name === name).termsAccepted;
       writeFileSync(file, JSON.stringify(d));
     };
-    forget();
-    const blocked = await call("/api/cloud", { key: pat.key });
+    const admin = await account("termsboss");
+    execFileSync(process.execPath, ["manage.js", "make-owner", "termsboss"], { cwd: path.resolve(import.meta.dirname, ".."), env: { ...process.env, DATA_DIR: dir } });
+
+    // Off (the default): no tick box needed, nobody is asked, nothing is locked.
+    const off = await call("/api/signup", { method: "POST", body: { name: "termsold", password: "correct horse" } });
+    assert.equal(off.status, 200);
+    const old = { cookie: off.res.headers.get("set-cookie").split(";")[0] };
+    old.key = (await call("/api/keys", { method: "POST", body: { label: "Mac" }, cookie: old.cookie })).data.key;
+    const terms = (await call("/api/terms", { key: old.key })).data;
+    assert.deepEqual([terms.required, terms.accepted], [false, true]);
+    assert.match(terms.url, /\/terms$/);
+    assert.equal((await call("/api/terms")).data.accepted, null);
+    assert.equal((await call("/api/cloud", { key: old.key })).status, 200);
+    assert.equal((await call("/api/me", { key: old.key })).data.user.needsTerms, false);
+    assert.deepEqual((await call("/api/admin/settings", { cookie: admin.cookie })).data.requireTerms, false);
+
+    // An admin switches them on: sign-ups need the box ticked, and accounts that haven't accepted can only accept them.
+    assert.equal((await call("/api/admin/settings", { method: "PATCH", cookie: admin.cookie, body: { requireTerms: "yes" } })).status, 400);
+    assert.equal((await call("/api/admin/settings", { method: "PATCH", cookie: admin.cookie, body: { requireTerms: true } })).status, 200);
+    assert.equal((await call("/api/signup", { method: "POST", body: { name: "noterms", password: "correct horse" } })).status, 400);
+    assert.deepEqual((await call("/api/terms")).data.required, true);
+    const blocked = await call("/api/cloud", { key: old.key });
     assert.equal(blocked.status, 403);
     assert.equal(blocked.data.terms.version, terms.version);
     assert.match(blocked.data.error, /terms of use/);
-    assert.equal((await call("/api/courses", { cookie: pat.cookie })).status, 403);
-    assert.equal((await call("/api/app/leaderboard", { key: pat.key })).status, 403);
-    assert.equal((await call("/api/me", { key: pat.key })).data.user.needsTerms, true);
-    assert.equal((await call("/api/terms", { key: pat.key })).data.accepted, false);
-    assert.equal((await call("/api/keys", { cookie: pat.cookie })).status, 200);
-    assert.equal((await call("/api/app/me", { key: pat.key })).data.user.name, "termspat");
+    assert.equal((await call("/api/courses", { cookie: old.cookie })).status, 403);
+    assert.equal((await call("/api/app/leaderboard", { key: old.key })).status, 403);
+    assert.equal((await call("/api/me", { key: old.key })).data.user.needsTerms, true);
+    assert.equal((await call("/api/terms", { key: old.key })).data.accepted, false);
+    assert.equal((await call("/api/keys", { cookie: old.cookie })).status, 200);
+    assert.equal((await call("/api/app/me", { key: old.key })).data.user.name, "termsold");
     // Accepting: the box has to be ticked, for the version on show; from the app (a key) or the site.
-    assert.equal((await call("/api/terms", { method: "POST", key: pat.key, body: { accept: false } })).status, 400);
-    assert.equal((await call("/api/terms", { method: "POST", key: pat.key, body: { accept: true, version: "1999-01-01" } })).status, 409);
-    assert.equal((await call("/api/terms", { method: "POST", key: pat.key, body: { accept: true, version: terms.version } })).status, 200);
-    assert.equal((await call("/api/cloud", { key: pat.key })).status, 200);
-    forget();
-    assert.equal((await call("/api/terms", { method: "POST", cookie: pat.cookie, body: { accept: true } })).status, 200);
-    assert.equal((await call("/api/courses", { cookie: pat.cookie })).status, 200);
-    const accepted = JSON.parse(readFileSync(file, "utf8")).users.find((u) => u.name === "termspat").termsAccepted;
+    assert.equal((await call("/api/terms", { method: "POST", key: old.key, body: { accept: false } })).status, 400);
+    assert.equal((await call("/api/terms", { method: "POST", key: old.key, body: { accept: true, version: "1999-01-01" } })).status, 409);
+    assert.equal((await call("/api/terms", { method: "POST", key: old.key, body: { accept: true, version: terms.version } })).status, 200);
+    assert.equal((await call("/api/cloud", { key: old.key })).status, 200);
+    forget("termsold");
+    assert.equal((await call("/api/terms", { method: "POST", cookie: old.cookie, body: { accept: true } })).status, 200);
+    assert.equal((await call("/api/courses", { cookie: old.cookie })).status, 200);
+    const accepted = JSON.parse(readFileSync(file, "utf8")).users.find((u) => u.name === "termsold").termsAccepted;
     assert.deepEqual([accepted.version, accepted.via, typeof accepted.ip], [terms.version, "session", "string"]);
-    // Admins too: the admin pages wait as well, and they see who accepted what.
-    execFileSync(process.execPath, ["manage.js", "make-owner", "termspat"], { cwd: path.resolve(import.meta.dirname, ".."), env: { ...process.env, DATA_DIR: dir } });
-    assert.deepEqual((await call("/api/admin/users/termspat", { cookie: pat.cookie })).data.user.terms, { version: terms.version, at: accepted.at, via: "session", current: true });
-    forget();
-    assert.equal((await call("/api/admin/overview", { cookie: pat.cookie })).status, 403);
-    assert.equal((await call("/api/me", { cookie: pat.cookie })).data.user.needsTerms, true);
+
+    // Admins too, and they see who accepted what.
+    assert.deepEqual((await call("/api/admin/users/termsold", { cookie: admin.cookie })).data.user.terms, { version: terms.version, at: accepted.at, via: "session", current: true });
+    forget("termsboss");
+    assert.equal((await call("/api/admin/overview", { cookie: admin.cookie })).status, 403);
+    assert.equal((await call("/api/me", { cookie: admin.cookie })).data.user.needsTerms, true);
+
+    // Switched off again: nothing locked, even for people who never accepted.
+    assert.equal((await call("/api/terms", { method: "POST", cookie: admin.cookie, body: { accept: true } })).status, 200);
+    assert.equal((await call("/api/admin/settings", { method: "PATCH", cookie: admin.cookie, body: { requireTerms: false } })).status, 200);
+    forget("termsboss");
+    assert.equal((await call("/api/admin/overview", { cookie: admin.cookie })).status, 200);
   });
 
   it("deleting a key stops it working", async () => {
