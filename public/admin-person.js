@@ -59,7 +59,7 @@ async function load() {
   document.title = `${u.name} · Admin · Studywise courses`;
   const h1 = document.getElementById("name");
   h1.replaceChildren(frag(document.createTextNode(u.name), u.owner ? badge("Admin", "accent") : null, u.suspended ? badge("Suspended", "bad") : null, u.name === me.name ? badge("You") : null, u.onLeaderboard ? null : badge("Off the leaderboard")));
-  document.getElementById("facts").textContent = [`Joined ${date(u.createdAt)}`, `last logged in ${ago(u.lastLogin).toLowerCase()}`, `${u.sessions} site login${u.sessions === 1 ? "" : "s"} open`, u.invitedWith ? `invited with ${u.invitedWith}` : null].filter(Boolean).join(" · ");
+  document.getElementById("facts").textContent = [`Joined ${date(u.createdAt)}`, `last logged in ${ago(u.lastLogin).toLowerCase()}`, `${u.sessions} site login${u.sessions === 1 ? "" : "s"} open`, u.invitedWith ? `invited with ${u.invitedWith}` : null, u.terms ? `accepted the terms (${u.terms.version}${u.terms.current ? "" : ", an old version"}) on ${date(u.terms.at)}${u.terms.via === "key" ? " in the app" : u.terms.via === "session" ? " on the site" : u.terms.via === "signup" ? " when signing up" : ""}` : "hasn't accepted the terms"].filter(Boolean).join(" · ");
 
   const sus = document.getElementById("suspended");
   sus.hidden = !u.suspended;

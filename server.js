@@ -864,7 +864,7 @@ async function adminRoutes(req, res, p, m) {
         .map((w) => ({ ...weekView(w, null), courseName: data.courses.find((c) => c.id === w.courseId)?.name ?? "" }))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       return json(res, 200, {
-        user: { name: u.name, owner: Boolean(u.owner), suspended: u.suspended ?? null, createdAt: u.createdAt, lastLogin: u.lastLogin ?? null, onLeaderboard: !u.hideFromLeaderboard, hasPicture: Boolean(u.picture), hasBanner: Boolean(u.bannerPicture), sessions: data.sessions.filter((s) => s.user === name && s.expires > now).length, invitedWith: (data.invites ?? []).find((i) => i.usedBy === name)?.code ?? null },
+        user: { name: u.name, owner: Boolean(u.owner), suspended: u.suspended ?? null, createdAt: u.createdAt, lastLogin: u.lastLogin ?? null, onLeaderboard: !u.hideFromLeaderboard, hasPicture: Boolean(u.picture), hasBanner: Boolean(u.bannerPicture), terms: u.termsAccepted ? { version: u.termsAccepted.version, at: u.termsAccepted.at, via: u.termsAccepted.via ?? null, current: u.termsAccepted.version === TERMS_VERSION } : null, sessions: data.sessions.filter((s) => s.user === name && s.expires > now).length, invitedWith: (data.invites ?? []).find((i) => i.usedBy === name)?.code ?? null },
         keys: data.keys.filter((k) => k.user === name).map(({ id, label, prefix, createdAt, lastUsed }) => ({ id, label, prefix, createdAt, lastUsed: lastUsed ?? null })),
         weeks,
         cloud: { ...cloud.status(name), quota: quotaOf(u) },

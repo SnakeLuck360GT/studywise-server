@@ -344,6 +344,12 @@ describe("site and app", () => {
     assert.equal((await call("/api/courses", { cookie: pat.cookie })).status, 200);
     const accepted = JSON.parse(readFileSync(file, "utf8")).users.find((u) => u.name === "termspat").termsAccepted;
     assert.deepEqual([accepted.version, accepted.via, typeof accepted.ip], [terms.version, "session", "string"]);
+    // Admins too: the admin pages wait as well, and they see who accepted what.
+    execFileSync(process.execPath, ["manage.js", "make-owner", "termspat"], { cwd: path.resolve(import.meta.dirname, ".."), env: { ...process.env, DATA_DIR: dir } });
+    assert.deepEqual((await call("/api/admin/users/termspat", { cookie: pat.cookie })).data.user.terms, { version: terms.version, at: accepted.at, via: "session", current: true });
+    forget();
+    assert.equal((await call("/api/admin/overview", { cookie: pat.cookie })).status, 403);
+    assert.equal((await call("/api/me", { cookie: pat.cookie })).data.user.needsTerms, true);
   });
 
   it("deleting a key stops it working", async () => {
