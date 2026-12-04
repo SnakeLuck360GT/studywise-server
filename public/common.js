@@ -38,11 +38,26 @@ async function showAnnouncement() {
   document.querySelector("header.top")?.after(bar);
 }
 
+/** The terms, at the bottom of every page. */
+function addFooter() {
+  if (document.querySelector("footer.site")) return;
+  const terms = Object.assign(document.createElement("a"), { href: "/terms", textContent: "Terms of use" });
+  const foot = Object.assign(document.createElement("footer"), { className: "site muted small" });
+  foot.append("Studywise courses · ", terms);
+  document.body.append(foot);
+}
+
 /** Log in / Sign up, or Account / Log out, in the header. */
 export async function fillNav() {
   void showAnnouncement();
+  addFooter();
   const nav = document.querySelector("nav.links");
   const me = await currentUser();
+  // Logged in without having accepted the current terms: read and accept them first.
+  if (me?.needsTerms && location.pathname !== "/terms") {
+    location.href = `/terms?next=${encodeURIComponent(location.pathname + location.search)}`;
+    return new Promise(() => {});
+  }
   nav.replaceChildren();
   const link = (href, text) => Object.assign(document.createElement("a"), { href, textContent: text });
   if (me) {

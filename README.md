@@ -12,6 +12,12 @@ The course marketplace for [Studywise Courses](https://github.com/SnakeLuck360GT
 
 People make an account on the site, then make an API key on their account page (`/account`). In Studywise they open **Settings → Marketplace** and paste the site's address and the key. Every API call from the app sends the key. Keys are stored as hashes and shown once. Each person can have up to 10, and deleting one stops it working straight away.
 
+## Terms of use
+
+The terms are at `/terms` (`public/terms.html`), versioned by `TERMS_VERSION` in `lib/terms.js`. Signing up needs them ticked (`acceptTerms: true`). An account that hasn't accepted the current version (older accounts, or everyone after the version is bumped) is sent to `/terms` on the site, and every API call from the app answers `403 {error, terms: {version, url}}` until they accept, on the site or from the app (`POST /api/terms`). Only reading and accepting them, `/api/me`, logging out, the password and API keys work before that. Admins aren't asked. Each acceptance is kept on the account (version, time, IP, site or app) and in the activity log.
+
+When the terms change in a way people should agree to again, edit `public/terms.html` and bump `TERMS_VERSION` to the same date.
+
 ## Only Studywise weeks
 
 Uploads are checked before anything is stored (`lib/studyweek.js`):
@@ -119,10 +125,12 @@ In Studywise, `http://localhost:3005` works as the marketplace address. Anywhere
 
 ## The API
 
-Everything except `/api/stats`, `/api/signup` and `/api/login` needs a session (the site) or `Authorization: Bearer swm_…` (the app).
+Everything except `/api/stats`, `/api/signup`, `/api/login` and `GET /api/terms` needs a session (the site) or `Authorization: Bearer swm_…` (the app), and the current terms accepted (otherwise `403` with `terms` in the body).
 
 | | |
 |---|---|
+| `GET /api/terms` | `{version, url, accepted}`: the terms' current version, and whether you've accepted it (`null` when not logged in) |
+| `POST /api/terms` | `{accept: true, version}`: accept them (`409` if `version` isn't the current one) |
 | `GET /api/courses?q=&sort=recent\|popular` | Courses, with their weeks counted and the models used |
 | `GET /api/courses/:id` | A course and its weeks: topics, sections, levels, models, files |
 | `POST /api/weeks[?replace=id]` | Publish a `.studyweek` (body `application/zip`). `409 {mergedInto}` when your copy was merged into another week: merge into that one instead |

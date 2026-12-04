@@ -255,3 +255,12 @@ ol.activity .when { color: var(--muted); white-space: nowrap; min-width: 8.5rem;
 ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.3rem; font-size: 0.93rem; }
 .gap-top { margin-top: 1rem; }
 h1 .badge { font-size: 0.8rem; vertical-align: middle; }
+
+/* The terms of use (wider than the other narrow pages), and the link to them at the bottom of every page. */
+main.narrow.terms { max-width: 760px; }
+main.terms h2 { font-size: 1.1rem; margin-top: 1.8rem; }
+main.terms li { margin-bottom: 0.4rem; }
+main.terms #accept { position: sticky; top: 0.75rem; z-index: 2; }
+main.terms #accept button { margin-top: 0.8rem; }
+footer.site { text-align: center; margin: 3rem auto 2rem; padding: 0 1rem; }
+label.terms-check { margin: 0.4rem 0 1rem; }

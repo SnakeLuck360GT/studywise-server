@@ -20,7 +20,7 @@ form.addEventListener("submit", async (e) => {
   button.disabled = true;
   showError(error, null);
   try {
-    await api("/api/signup", { method: "POST", body: { name: form.name.value, password: form.password.value, invite: form.invite.value } });
+    await api("/api/signup", { method: "POST", body: { name: form.name.value, password: form.password.value, invite: form.invite.value, acceptTerms: form.terms.checked } });
     location.href = "/account";
   } catch (err) {
     showError(error, err);

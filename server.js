@@ -18,6 +18,7 @@ import {
   parseCookies, recordLoginFailure, validPassword, validUsername, verifyPassword,
 } from "./lib/auth.js";
 import { config } from "./lib/config.js";
+import { TERMS_VERSION, needsTerms, termsFree } from "./lib/terms.js";
 import { openDb } from "./lib/db.js";
 import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity } from "./lib/studyweek.js";
 import { betterName, courseKey, likelySameCourse, sameCourse, weekNumber } from "./lib/courses.js";
@@ -296,6 +297,9 @@ async function authenticate(req) {
   return user ? { ...user, via: "session", sessionHash: hash } : null;
 }
 
+/** Where the terms are, for the message that sends people to them. */
+const termsUrl = (req) => `${config.publicUrl || `http://${req.headers.host ?? "localhost"}`}/terms`;
+
 async function requireUser(req) {
   const me = await authenticate(req);
   if (!me) throw new HttpError(401, "Log in, or send an API key");
@@ -319,6 +323,7 @@ async function signup(req, res) {
   const body = await readJson(req);
   const name = validUsername(body.name);
   const password = validPassword(body.password);
+  if (body.acceptTerms !== true) throw new HttpError(400, "To make an account, accept the terms of use");
   const hash = await hashPassword(password);
   const ip = clientIp(req);
   const token = newToken();
@@ -336,7 +341,7 @@ async function signup(req, res) {
       inv.usedAt = new Date().toISOString();
     }
     data.signups.push({ ip, at: Date.now() });
-    data.users.push({ name, hash, createdAt: new Date().toISOString(), ip });
+    data.users.push({ name, hash, createdAt: new Date().toISOString(), ip, termsAccepted: { version: TERMS_VERSION, at: new Date().toISOString(), ip, via: "signup" } });
     data.sessions.push({ hash: hashToken(token), user: name, expires: Date.now() + config.sessionMs });
   });
   events.log(name, "signup");
@@ -1402,10 +1407,29 @@ async function api(req, res, url) {
     return json(res, 200, { announcement: a && (!a.until || a.until > new Date().toISOString()) ? a : null });
   }
   if (p === "/api/login" && m === "POST") return login(req, res);
+  // The terms' current version, and whether you've accepted it (when you're logged in or send a key).
+  if (p === "/api/terms" && m === "GET") {
+    const who = await authenticate(req);
+    return json(res, 200, { version: TERMS_VERSION, url: termsUrl(req), accepted: who ? !needsTerms(who) : null });
+  }
 
   const me = await requireUser(req);
 
-  if (p === "/api/me" && m === "GET") return json(res, 200, { user: { name: me.name, owner: Boolean(me.owner), onLeaderboard: !me.hideFromLeaderboard } });
+  // Accepting the terms, on the site or from the app (which shows them first).
+  if (p === "/api/terms" && m === "POST") {
+    const body = await readJson(req);
+    if (body.accept !== true) throw new HttpError(400, "Tick the box to accept the terms");
+    if (body.version !== undefined && body.version !== TERMS_VERSION) throw new HttpError(409, "The terms have changed since you opened them. Read the new version first.", { terms: { version: TERMS_VERSION, url: termsUrl(req) } });
+    await db.update((d) => {
+      d.users.find((u) => u.name === me.name).termsAccepted = { version: TERMS_VERSION, at: new Date().toISOString(), ip: clientIp(req), via: me.via };
+    });
+    events.log(me.name, "terms-accept", null, { version: TERMS_VERSION, via: me.via });
+    return json(res, 200, { ok: true, version: TERMS_VERSION });
+  }
+  if (needsTerms(me) && !termsFree(m, p))
+    throw new HttpError(403, `Studywise courses has terms of use you need to accept first. Read them and agree at ${termsUrl(req)} (or in the app), then try again.`, { terms: { version: TERMS_VERSION, url: termsUrl(req) } });
+
+  if (p === "/api/me" && m === "GET") return json(res, 200, { user: { name: me.name, owner: Boolean(me.owner), onLeaderboard: !me.hideFromLeaderboard, needsTerms: needsTerms(me), termsVersion: TERMS_VERSION } });
   if (p.startsWith("/api/admin/") && p !== "/api/admin/weeks") return adminRoutes(req, res, p, m);
   if (p === "/api/cloud" || p.startsWith("/api/cloud/")) return cloudRoutes(req, res, url, p, m, me);
   if (p === "/api/requests" || p.startsWith("/api/requests/")) return requestRoutes(req, res, url, p, m, me);

@@ -132,7 +132,7 @@ describe("site and app", () => {
   };
 
   async function account(name) {
-    const r = await call("/api/signup", { method: "POST", body: { name, password: "correct horse" } });
+    const r = await call("/api/signup", { method: "POST", body: { name, password: "correct horse", acceptTerms: true } });
     assert.equal(r.status, 200);
     const cookie = r.res.headers.get("set-cookie").split(";")[0];
     const k = await call("/api/keys", { method: "POST", body: { label: "Mac" }, cookie });
@@ -306,6 +306,44 @@ describe("site and app", () => {
     // Only whoever merged it (or the site owner) can take it down.
     assert.equal((await call(`/api/weeks/${m.data.week.id}`, { method: "DELETE", key: mia.key })).status, 403);
     assert.equal((await call(`/api/weeks/${m.data.week.id}`, { method: "DELETE", key: oli.key })).status, 200);
+  });
+
+  it("asks everyone to accept the terms: at sign-up, and before anything else for accounts made earlier", async () => {
+    // No account without accepting them.
+    assert.equal((await call("/api/signup", { method: "POST", body: { name: "noterms", password: "correct horse" } })).status, 400);
+    const pat = await account("termspat");
+    const terms = (await call("/api/terms", { key: pat.key })).data;
+    assert.equal(terms.accepted, true);
+    assert.match(terms.url, /\/terms$/);
+    assert.equal((await call("/api/terms")).data.accepted, null);
+    assert.equal((await call("/api/me", { key: pat.key })).data.user.needsTerms, false);
+    // An account from before the terms (or an older version of them): only the terms, who you are, logging out and keys work.
+    const file = path.join(dir, "db.json");
+    const forget = () => {
+      const d = JSON.parse(readFileSync(file, "utf8"));
+      delete d.users.find((u) => u.name === "termspat").termsAccepted;
+      writeFileSync(file, JSON.stringify(d));
+    };
+    forget();
+    const blocked = await call("/api/cloud", { key: pat.key });
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.data.terms.version, terms.version);
+    assert.match(blocked.data.error, /terms of use/);
+    assert.equal((await call("/api/courses", { cookie: pat.cookie })).status, 403);
+    assert.equal((await call("/api/app/leaderboard", { key: pat.key })).status, 403);
+    assert.equal((await call("/api/me", { key: pat.key })).data.user.needsTerms, true);
+    assert.equal((await call("/api/terms", { key: pat.key })).data.accepted, false);
+    assert.equal((await call("/api/keys", { cookie: pat.cookie })).status, 200);
+    // Accepting: the box has to be ticked, for the version on show; from the app (a key) or the site.
+    assert.equal((await call("/api/terms", { method: "POST", key: pat.key, body: { accept: false } })).status, 400);
+    assert.equal((await call("/api/terms", { method: "POST", key: pat.key, body: { accept: true, version: "1999-01-01" } })).status, 409);
+    assert.equal((await call("/api/terms", { method: "POST", key: pat.key, body: { accept: true, version: terms.version } })).status, 200);
+    assert.equal((await call("/api/cloud", { key: pat.key })).status, 200);
+    forget();
+    assert.equal((await call("/api/terms", { method: "POST", cookie: pat.cookie, body: { accept: true } })).status, 200);
+    assert.equal((await call("/api/courses", { cookie: pat.cookie })).status, 200);
+    const accepted = JSON.parse(readFileSync(file, "utf8")).users.find((u) => u.name === "termspat").termsAccepted;
+    assert.deepEqual([accepted.version, accepted.via, typeof accepted.ip], [terms.version, "session", "string"]);
   });
 
   it("deleting a key stops it working", async () => {
@@ -571,12 +609,12 @@ describe("site and app", () => {
     // Invite-only: no code, no account; a code works once.
     await admin("/api/admin/settings", { method: "PATCH", body: { signups: "invite" } });
     assert.equal((await call("/api/signup-mode")).data.mode, "invite");
-    assert.equal((await call("/api/signup", { method: "POST", body: { name: "nocode", password: "correct horse" } })).status, 403);
+    assert.equal((await call("/api/signup", { method: "POST", body: { name: "nocode", password: "correct horse", acceptTerms: true } })).status, 403);
     const { invite } = (await admin("/api/admin/invites", { method: "POST", body: { days: 7, note: "for Sam" } })).data;
-    assert.equal((await call("/api/signup", { method: "POST", body: { name: "invited", password: "correct horse", invite: invite.code } })).status, 200);
-    assert.equal((await call("/api/signup", { method: "POST", body: { name: "invited2", password: "correct horse", invite: invite.code } })).status, 403);
+    assert.equal((await call("/api/signup", { method: "POST", body: { name: "invited", password: "correct horse", invite: invite.code, acceptTerms: true } })).status, 200);
+    assert.equal((await call("/api/signup", { method: "POST", body: { name: "invited2", password: "correct horse", invite: invite.code, acceptTerms: true } })).status, 403);
     await admin("/api/admin/settings", { method: "PATCH", body: { signups: "closed" } });
-    assert.equal((await call("/api/signup", { method: "POST", body: { name: "closedout", password: "correct horse" } })).status, 403);
+    assert.equal((await call("/api/signup", { method: "POST", body: { name: "closedout", password: "correct horse", acceptTerms: true } })).status, 403);
     await admin("/api/admin/settings", { method: "PATCH", body: { signups: "open" } });
 
     // A report goes in the queue; taking the week down from it removes the week.
