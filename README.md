@@ -51,6 +51,7 @@ Everything it keeps (accounts, keys, published weeks) is in the `studywise-data`
 | `MAX_UPLOAD_MB` | 300 | Largest week that can be published. |
 | `UPLOADS_PER_DAY` | 60 | Weeks one person can publish in a day. |
 | `MAX_AVATAR_MB` | 5 | Largest profile picture (the app's leaderboards). |
+| `MAX_BANNER_MB` | 2 | Largest custom banner (the app's leaderboards). |
 | `SIGNUPS_PER_DAY` | 5 | New accounts from one address in a day. |
 | `TRUST_PROXY` | 1 | Read the visitor's address from `X-Forwarded-For`. Set to `0` if nothing is in front of the server, so it can't be faked. |
 
@@ -87,7 +88,7 @@ The admin page also has:
 - **Reports**: weeks people report from the app (wrong, someone else's work, spam, offensive, other), with Take the week down or Dismiss.
 - **Activity**: everything that happens (sign-ups, logins, publishing, downloads, take-downs, reports, and every admin action), filterable by kind and person.
 - **Settings**: who can make an account (anyone, invite only with codes or links you make, or nobody), and an announcement shown on every page and in the app.
-- **A page per person**: their study stats, cloud copy and backups, API keys (revoke one), published weeks, reports by and about them, and their activity; suspend them (they're logged out and their keys stop working, nothing is deleted), reset their password, make them an admin or delete them.
+- **A page per person**: their study stats, cloud copy and backups, API keys (revoke one), published weeks, reports by and about them, and their activity; suspend them (they're logged out and their keys stop working, nothing is deleted), reset their password, make them an admin or delete them, and take down an uploaded profile picture or banner (`DELETE /api/admin/users/:name/avatar` or `/banner`).
 
 Activity, daily totals and reports are kept in `data/server.sqlite` (`lib/events.js`).
 
@@ -136,6 +137,9 @@ Everything except `/api/stats`, `/api/signup` and `/api/login` needs a session (
 | `POST /api/app/avatar` | Your profile picture for the leaderboards (body `image/png`, `image/jpeg`, `image/webp` or `image/gif`, up to `MAX_AVATAR_MB`, default 5). It's shown when the app reports `avatar: "upload"` |
 | `DELETE /api/app/avatar` | Remove it |
 | `GET /api/app/avatars/:name` | Someone's picture, if you can see them on the leaderboards (`picture` in the leaderboard is its version) |
+| `POST /api/app/banner` | Your own banner for the leaderboards (body `image/png`, `image/jpeg`, `image/webp` or `image/gif`, up to `MAX_BANNER_MB`, default 2). It's shown when the app reports `banner: "upload"` |
+| `DELETE /api/app/banner` | Remove it |
+| `GET /api/app/banners/:name` | Someone's banner, if you can see them on the leaderboards (`bannerPicture` in the leaderboard and player profile is its version) |
 | `GET /api/app/players/:name` | Someone's profile, opened from the leaderboard: their look and level, and the stats summary their app sent with `/api/app/profile` (`stats`: counts, achievements, pets found, the last 12 weeks). Only for people you can see on the leaderboards |
 | `GET /api/requests[?courseId=]` | Weeks people have asked for: open ones (most votes first), then ones done in the last 30 days |
 | `POST /api/requests` | `{number, courseId \| course: {name, module, level}}` asks for a week (1–12, not reading week 6), `{kind: "write", weekId}` for the rest of a published week. Asking for one already asked for is a vote. `409` when it's on the marketplace already |

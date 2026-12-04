@@ -83,6 +83,8 @@ async function load() {
           (r) => frag(el("span", { textContent: `New password for ${u.name} (send it to them; it won't be shown again): ` }), el("code", { textContent: r.password })),
         ),
       ),
+      u.hasPicture && button("Remove profile picture", () => confirm(`Remove ${u.name}'s uploaded profile picture? They'll show a built-in one until they upload another.`) && act(() => api(`/api/admin/users/${u.name}/avatar`, { method: "DELETE" }), "Profile picture removed."), "danger"),
+      u.hasBanner && button("Remove banner", () => confirm(`Remove ${u.name}'s uploaded banner? They'll show Plain until they upload another.`) && act(() => api(`/api/admin/users/${u.name}/banner`, { method: "DELETE" }), "Banner removed."), "danger"),
       !self && u.sessions > 0 && button("Log out of the site", () => act(() => api(`/api/admin/users/${u.name}/logout`, { method: "POST", body: {} }), `${u.name} is logged out of the site.`)),
       !self &&
         button(

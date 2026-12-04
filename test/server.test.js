@@ -2,7 +2,7 @@
 // like the site and the app do.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -498,6 +498,26 @@ describe("site and app", () => {
     assert.ok(got.data.equals(png));
     assert.equal((await call("/api/app/avatars/xpdev", { key: dev.key })).status, 404);
     assert.equal((await call("/api/app/avatars/xpcleo")).status, 401);
+    // A banner of their own, the same way: only real pictures, up to its own (smaller) limit.
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 2)]);
+    const upBanner = (who, body, type = "image/jpeg") => call("/api/app/banner", { method: "POST", key: who.key, body, type });
+    assert.equal((await upBanner(cleo, jpeg, "text/plain")).status, 415);
+    assert.equal((await upBanner(cleo, Buffer.from("<svg onload=alert(1)>"), "image/svg+xml")).status, 400);
+    assert.equal((await upBanner(cleo, Buffer.concat([jpeg, Buffer.alloc(2_000_001)]))).status, 413);
+    const ban = await upBanner(cleo, jpeg);
+    assert.equal(ban.status, 200);
+    assert.equal((await call("/api/app/leaderboard", { key: dev.key })).data.all.find((p) => p.name === "xpcleo").bannerPicture, null);
+    await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120, [last]: 400 }, avatar: "upload", banner: "upload" });
+    const withBanner = (await call("/api/app/leaderboard", { key: dev.key })).data.all.find((p) => p.name === "xpcleo");
+    assert.deepEqual([withBanner.banner, withBanner.bannerPicture], ["upload", ban.data.banner]);
+    const gotBanner = await call("/api/app/banners/xpcleo", { key: dev.key });
+    assert.equal(gotBanner.status, 200);
+    assert.equal(gotBanner.res.headers.get("content-type"), "image/jpeg");
+    assert.equal(gotBanner.res.headers.get("x-content-type-options"), "nosniff");
+    assert.ok(gotBanner.data.equals(jpeg));
+    assert.equal((await call("/api/app/banners/xpcleo")).status, 401);
+    assert.equal((await call("/api/app/banners/xpdev", { key: dev.key })).status, 404);
+    assert.equal((await call("/api/app/players/xpcleo", { key: dev.key })).data.player.bannerPicture, ban.data.banner);
     // Their profile, from the leaderboard: the stats their app sent, cleaned.
     await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120, [last]: 400 }, avatar: "upload", stats: { topics: 12, weeks: 3, decks: 5, reviews: 340, bestStreak: 6, weeklyWins: 1, shares: 2, downloads: 9, achievements: ["first_topic", "<script>", "first_week"], pets: [{ species: "fox", rarity: "rare", count: 2 }, { species: "x", rarity: "nope" }], history: [{ week, start: new Date().toISOString(), xp: 120, reviews: 40 }] } });
     const prof = (await call("/api/app/players/xpcleo", { key: dev.key })).data.player;
@@ -511,6 +531,8 @@ describe("site and app", () => {
     await send(cleo, { xp: 900, level: 6, weeks: { [week]: 120 }, avatar: "upload", visible: false });
     assert.equal((await call("/api/app/avatars/xpcleo", { key: dev.key })).status, 404);
     assert.equal((await call("/api/app/avatars/xpcleo", { key: cleo.key })).status, 200);
+    assert.equal((await call("/api/app/banners/xpcleo", { key: dev.key })).status, 404);
+    assert.equal((await call("/api/app/banners/xpcleo", { key: cleo.key })).status, 200);
     assert.equal((await call("/api/app/players/xpcleo", { key: dev.key })).status, 404);
     assert.equal((await call("/api/app/players/xpcleo", { key: cleo.key })).status, 200);
     const after = (await call("/api/app/leaderboard", { key: dev.key })).data;
@@ -518,6 +540,8 @@ describe("site and app", () => {
     assert.deepEqual(after.lastWeek.winners, ["xpdev"]);
     assert.equal((await call("/api/app/avatar", { method: "DELETE", key: cleo.key })).status, 200);
     assert.equal((await call("/api/app/avatars/xpcleo", { key: cleo.key })).status, 404);
+    assert.equal((await call("/api/app/banner", { method: "DELETE", key: cleo.key })).status, 200);
+    assert.equal((await call("/api/app/banners/xpcleo", { key: cleo.key })).status, 404);
   });
 
   it("lets an admin control sign-ups, suspend people, handle reports, and see activity and trends", async () => {
@@ -526,6 +550,23 @@ describe("site and app", () => {
     const rep = await account("modreporter");
     execFileSync(process.execPath, ["manage.js", "make-owner", "modboss"], { cwd: path.resolve(import.meta.dirname, ".."), env: { ...process.env, DATA_DIR: dir } });
     const admin = (p, opts = {}) => call(p, { cookie: boss.cookie, ...opts });
+
+    // Taking down an uploaded banner or picture; deleting the account removes its banner file.
+    const pic = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32, 3)]);
+    const banned = await account("modbanner");
+    for (const kind of ["banner", "avatar"]) assert.equal((await call(`/api/app/${kind}`, { method: "POST", key: banned.key, body: pic, type: "image/jpeg" })).status, 200);
+    assert.deepEqual([(await admin("/api/admin/users/modbanner")).data.user.hasBanner, (await admin("/api/admin/users/modbanner")).data.user.hasPicture], [true, true]);
+    assert.equal((await call("/api/admin/users/modbanner/banner", { method: "DELETE", cookie: pub.cookie })).status, 403);
+    assert.equal((await admin("/api/admin/users/modbanner/banner", { method: "DELETE" })).status, 200);
+    assert.equal((await call("/api/app/banners/modbanner", { key: banned.key })).status, 404);
+    assert.equal((await call("/api/app/avatars/modbanner", { key: banned.key })).status, 200);
+    assert.equal((await admin("/api/admin/users/modbanner/avatar", { method: "DELETE" })).status, 200);
+    assert.equal((await call("/api/app/avatars/modbanner", { key: banned.key })).status, 404);
+    assert.equal((await admin("/api/admin/users/nobody00/banner", { method: "DELETE" })).status, 404);
+    await call("/api/app/banner", { method: "POST", key: banned.key, body: pic, type: "image/jpeg" });
+    assert.ok(existsSync(path.join(dir, "banners", "modbanner")));
+    assert.equal((await admin("/api/admin/users/modbanner", { method: "DELETE" })).status, 200);
+    assert.ok(!existsSync(path.join(dir, "banners", "modbanner")));
 
     // Invite-only: no code, no account; a code works once.
     await admin("/api/admin/settings", { method: "PATCH", body: { signups: "invite" } });

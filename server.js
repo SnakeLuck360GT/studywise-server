@@ -43,6 +43,7 @@ const COOKIE = SECURE ? "__Host-session" : "session";
 await mkdir(config.weeksDir, { recursive: true });
 await mkdir(config.requestsDir, { recursive: true });
 await mkdir(config.avatarsDir, { recursive: true });
+await mkdir(config.bannersDir, { recursive: true });
 const cloud = openCloud(config.cloudDir);
 const events = openEvents(config.dataDir);
 const quotaOf = (u) => (typeof u?.cloudQuota === "number" ? u.cloudQuota : config.cloudQuotaBytes);
@@ -112,6 +113,7 @@ const RARITIES = ["common", "rare", "epic", "legendary", "mythical"];
 
 // Profile pictures: a file per account (usernames are already safe file names), only real pictures.
 const avatarFile = (name) => path.join(config.avatarsDir, name);
+const bannerFile = (name) => path.join(config.bannersDir, name);
 
 /** What kind of picture these bytes are (by their first bytes, not what the sender says), or null. */
 function imageType(b) {
@@ -857,7 +859,7 @@ async function adminRoutes(req, res, p, m) {
         .map((w) => ({ ...weekView(w, null), courseName: data.courses.find((c) => c.id === w.courseId)?.name ?? "" }))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       return json(res, 200, {
-        user: { name: u.name, owner: Boolean(u.owner), suspended: u.suspended ?? null, createdAt: u.createdAt, lastLogin: u.lastLogin ?? null, onLeaderboard: !u.hideFromLeaderboard, sessions: data.sessions.filter((s) => s.user === name && s.expires > now).length, invitedWith: (data.invites ?? []).find((i) => i.usedBy === name)?.code ?? null },
+        user: { name: u.name, owner: Boolean(u.owner), suspended: u.suspended ?? null, createdAt: u.createdAt, lastLogin: u.lastLogin ?? null, onLeaderboard: !u.hideFromLeaderboard, hasPicture: Boolean(u.picture), hasBanner: Boolean(u.bannerPicture), sessions: data.sessions.filter((s) => s.user === name && s.expires > now).length, invitedWith: (data.invites ?? []).find((i) => i.usedBy === name)?.code ?? null },
         keys: data.keys.filter((k) => k.user === name).map(({ id, label, prefix, createdAt, lastUsed }) => ({ id, label, prefix, createdAt, lastUsed: lastUsed ?? null })),
         weeks,
         cloud: { ...cloud.status(name), quota: quotaOf(u) },
@@ -900,11 +902,27 @@ async function adminRoutes(req, res, p, m) {
       });
       for (const id of gone) await rm(weekFile(id), { force: true });
       await rm(avatarFile(name), { force: true });
+      await rm(bannerFile(name), { force: true });
       cloud.remove(name);
       console.log(`${me.name} deleted ${name} and ${gone.length} weeks`);
       events.log(me.name, "account-delete", name, { weeks: gone.length });
       return json(res, 200, { ok: true, weeks: gone.length });
     }
+  }
+
+  // Taking down someone's uploaded profile picture or banner (they fall back to a built-in one).
+  const pictureMatch = p.match(/^\/api\/admin\/users\/([a-z0-9_-]{2,32})\/(avatar|banner)$/);
+  if (pictureMatch && m === "DELETE") {
+    const [, name, which] = pictureMatch;
+    await rm(which === "avatar" ? avatarFile(name) : bannerFile(name), { force: true });
+    const found = await db.update((d) => {
+      const u = d.users.find((x) => x.name === name);
+      if (u) delete u[which === "avatar" ? "picture" : "bannerPicture"];
+      return !!u;
+    });
+    if (!found) throw new HttpError(404, "No such account");
+    events.log(me.name, `${which}-remove`, name);
+    return json(res, 200, { ok: true });
   }
 
   const keyMatch = p.match(/^\/api\/admin\/users\/([a-z0-9_-]{2,32})\/keys\/([0-9a-f]{16})$/);
@@ -1455,6 +1473,8 @@ async function api(req, res, url) {
       // Their uploaded picture's version (fetch /api/app/avatars/:name), when that's the picture they use.
       picture: u.profile.avatar === "upload" && u.picture ? u.picture.v : null,
       banner: u.profile.banner,
+      // Their uploaded banner's version (fetch /api/app/banners/:name), when that's the banner they use.
+      bannerPicture: u.profile.banner === "upload" && u.bannerPicture ? u.bannerPicture.v : null,
       nameStyle: u.profile.nameStyle,
       pet: u.profile.pet ?? null,
     });
@@ -1490,6 +1510,28 @@ async function api(req, res, url) {
     });
     return json(res, 200, { ok: true });
   }
+  // Your own banner, for the leaderboards: up to MAX_BANNER_MB, PNG, JPEG, WebP or GIF. Sending another replaces it.
+  if (p === "/api/app/banner" && m === "POST") {
+    if (!req.headers["content-type"]?.startsWith("image/")) throw new HttpError(415, "Send the banner as image/png, image/jpeg, image/webp or image/gif");
+    const body = await readBody(req, config.maxBannerBytes, "Banners");
+    const type = imageType(body);
+    if (!type) throw new HttpError(400, "That isn't a PNG, JPEG, WebP or GIF picture");
+    const temp = `${bannerFile(me.name)}.${newId()}.tmp`;
+    await writeFile(temp, body);
+    await rename(temp, bannerFile(me.name));
+    const banner = { type, size: body.length, v: createHash("sha256").update(body).digest("hex").slice(0, 16), at: new Date().toISOString() };
+    await db.update((d) => {
+      d.users.find((u) => u.name === me.name).bannerPicture = banner;
+    });
+    return json(res, 200, { banner: banner.v });
+  }
+  if (p === "/api/app/banner" && m === "DELETE") {
+    await rm(bannerFile(me.name), { force: true });
+    await db.update((d) => {
+      delete d.users.find((u) => u.name === me.name).bannerPicture;
+    });
+    return json(res, 200, { ok: true });
+  }
   // Someone's profile, opened from the leaderboard: their look, level and the stats summary their app sends.
   const playerMatch = p.match(/^\/api\/app\/players\/([a-z0-9_-]{2,32})$/);
   if (playerMatch && m === "GET") {
@@ -1507,6 +1549,7 @@ async function api(req, res, url) {
         avatar: u.profile.avatar,
         picture: u.profile.avatar === "upload" && u.picture ? u.picture.v : null,
         banner: u.profile.banner,
+        bannerPicture: u.profile.banner === "upload" && u.bannerPicture ? u.bannerPicture.v : null,
         nameStyle: u.profile.nameStyle,
         pet: u.profile.pet ?? null,
         stats: u.profile.stats ?? null,
@@ -1526,6 +1569,25 @@ async function api(req, res, url) {
       throw new HttpError(404, "No picture");
     }
     return send(res, 200, bytes, u.picture.type, {
+      "cache-control": "private, max-age=86400",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+    });
+  }
+
+  // Someone's banner, on the same terms as their picture.
+  const bannerMatch = p.match(/^\/api\/app\/banners\/([a-z0-9_-]{2,32})$/);
+  if (bannerMatch && m === "GET") {
+    const u = (await db.read()).users.find((x) => x.name === bannerMatch[1]);
+    const visible = u && (u.name === me.name || (u.profile?.visible !== false && !u.hideFromLeaderboard && !u.suspended));
+    if (!visible || !u.bannerPicture) throw new HttpError(404, "No banner");
+    let bytes;
+    try {
+      bytes = await readFile(bannerFile(u.name));
+    } catch {
+      throw new HttpError(404, "No banner");
+    }
+    return send(res, 200, bytes, u.bannerPicture.type, {
       "cache-control": "private, max-age=86400",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; sandbox",
