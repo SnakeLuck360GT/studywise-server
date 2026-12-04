@@ -334,6 +334,7 @@ describe("site and app", () => {
     assert.equal((await call("/api/me", { key: pat.key })).data.user.needsTerms, true);
     assert.equal((await call("/api/terms", { key: pat.key })).data.accepted, false);
     assert.equal((await call("/api/keys", { cookie: pat.cookie })).status, 200);
+    assert.equal((await call("/api/app/me", { key: pat.key })).data.user.name, "termspat");
     // Accepting: the box has to be ticked, for the version on show; from the app (a key) or the site.
     assert.equal((await call("/api/terms", { method: "POST", key: pat.key, body: { accept: false } })).status, 400);
     assert.equal((await call("/api/terms", { method: "POST", key: pat.key, body: { accept: true, version: "1999-01-01" } })).status, 409);
