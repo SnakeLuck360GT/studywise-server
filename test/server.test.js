@@ -457,6 +457,21 @@ describe("site and app", () => {
     page = await pull(page.next, mac);
     assert.deepEqual(page.changes.map((c) => [c.pk, c.deleted, c.row?.title]), [["n1", false, "Phone's"], ["n2", true, undefined]]);
 
+    // Big rows (long topics) come down a few at a time, so each page is quick on a slow connection; none are lost.
+    const big = Array.from({ length: 12 }, (_, i) => ch(`big${i}`, "2026-01-04T00:00:00.000Z", "dev-mac", { id: `big${i}`, title: `Big ${i}`, body: "x".repeat(60_000) }));
+    await push(big);
+    const got = [];
+    let pages = 0;
+    for (let since = page.next, more = true; more; pages++) {
+      const p = await pull(since, phone);
+      assert.ok(JSON.stringify(p.changes).length < 400_000, "a page stays small");
+      got.push(...p.changes.map((c) => c.pk));
+      since = p.next;
+      more = p.more;
+    }
+    assert.ok(pages >= 3, `came down in ${pages} pages`);
+    for (let i = 0; i < 12; i++) assert.ok(got.includes(`big${i}`));
+
     // Files: what's missing, then up and down.
     const have = await call("/api/cloud/have", { method: "POST", body: { attachments: ["a.png"], courseFiles: ["f1"] }, key: uma.key });
     assert.deepEqual(have.data, { attachments: ["a.png"], courseFiles: ["f1"] });
