@@ -20,7 +20,7 @@ import {
 import { config } from "./lib/config.js";
 import { TERMS_VERSION, needsTerms, termsFree, termsRequired } from "./lib/terms.js";
 import { openDb } from "./lib/db.js";
-import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity } from "./lib/studyweek.js";
+import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekTestOf } from "./lib/studyweek.js";
 import { betterName, courseKey, likelySameCourse, sameCourse, weekNumber } from "./lib/courses.js";
 import { openCloud } from "./lib/cloud.js";
 import { REPORT_REASONS, openEvents } from "./lib/events.js";
@@ -196,6 +196,8 @@ function weekView(w, me) {
     topicCount: w.topicCount,
     writtenCount: w.writtenCount,
     cardCount: w.cardCount,
+    // Its end-of-week test ({ questions, difficulty }), which comes with the week when it's added.
+    test: w.test ?? null,
     files: w.files,
     size: w.size,
     plannedWith: w.plannedWith,
@@ -435,6 +437,7 @@ async function publishWeek(req, res, url, me) {
         topicCount: meta.topicCount,
         writtenCount: meta.writtenCount,
         cardCount: meta.cardCount,
+        test: meta.test ?? null,
         files: meta.files,
         size: buf.length,
         hashes: meta.hashes,
@@ -514,6 +517,7 @@ async function mergeWeeks(req, res, url, me) {
         topicCount: meta.topicCount,
         writtenCount: meta.writtenCount,
         cardCount: meta.cardCount,
+        test: meta.test ?? null,
         files: meta.files,
         size: buf.length,
         hashes: meta.hashes,
@@ -1877,6 +1881,21 @@ const snapshot = () => {
   }
 };
 setTimeout(snapshot, 5 * 1000).unref();
+
+// Weeks published before tests were listed: read each one's test from its file, once.
+async function listTests() {
+  const data = await db.read();
+  const todo = data.weeks.filter((w) => w.test === undefined).map((w) => w.id);
+  if (!todo.length) return;
+  const found = new Map();
+  for (const id of todo) found.set(id, await readFile(weekFile(id)).then(weekTestOf, () => null));
+  await db.update((d) => {
+    for (const w of d.weeks) if (w.test === undefined && found.has(w.id)) w.test = found.get(w.id);
+  });
+  const n = [...found.values()].filter(Boolean).length;
+  console.log(`Listed the tests of ${todo.length} older week${todo.length === 1 ? "" : "s"} (${n} with one)`);
+}
+setTimeout(() => listTests().catch((err) => console.error("Listing older weeks' tests failed:", err)), 2 * 1000).unref();
 setInterval(snapshot, HOUR_MS).unref();
 
 server.requestTimeout = 15 * 60 * 1000;

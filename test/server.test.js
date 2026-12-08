@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import JSZip from "jszip";
-import { inspectWeek } from "../lib/studyweek.js";
+import { inspectWeek, weekTestOf } from "../lib/studyweek.js";
 import { courseCode, courseKey, courseTitle, likelySameCourse, sameCourse, weekNumber } from "../lib/courses.js";
 
 const PDF = Buffer.from("%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n");
@@ -83,6 +83,20 @@ describe("upload checks", () => {
     assert.deepEqual(m.writtenWith, [{ model: "opus", effort: "high", provider: "claude", count: 1 }]);
     assert.equal(m.plannedWith.model, "sonnet");
     assert.equal(m.hashes.length, 1);
+    // No end-of-week test in this one.
+    assert.equal(m.test, null);
+  });
+
+  it("lists a week's end-of-week test, and a damaged one doesn't stop the week", async () => {
+    const test = JSON.stringify({ difficulty: "exam", questions: [{ type: "mcq" }, { type: "short" }, { type: "mcq" }], written_at: "2026-12-01T00:00:00Z", last: null, best: null });
+    const m = await inspectWeek(await weekZip({ json: weekJson({ week: { ...weekJson().week, test } }) }));
+    assert.deepEqual(m.test, { questions: 3, difficulty: "exam" });
+    const broken = await inspectWeek(await weekZip({ json: weekJson({ week: { ...weekJson().week, test: "{not json" } }) }));
+    assert.equal(broken.test, null);
+    assert.equal(broken.topicCount, 2);
+    // The same, read from a stored file (weeks published before tests were listed).
+    assert.deepEqual(await weekTestOf(await weekZip({ json: weekJson({ week: { ...weekJson().week, test } }) })), { questions: 3, difficulty: "exam" });
+    assert.equal(await weekTestOf(Buffer.from("not a zip")), null);
   });
 
   const refuses = async (buf, re) => assert.rejects(inspectWeek(buf), (e) => e.status === 400 && re.test(e.message));
@@ -178,6 +192,7 @@ describe("site and app", () => {
     assert.equal(c.models[0].model, "opus");
     const full = await call(`/api/courses/${c.id}`, { key: sam.key });
     assert.equal(full.data.course.weeks[0].topics[0].title, "Photoelectric effect");
+    assert.equal(full.data.course.weeks[0].test, null);
     assert.equal(full.data.course.weeks[0].plannedWith.model, "sonnet");
     assert.equal((await call("/api/courses?q=biology", { key: sam.key })).data.courses.length, 0);
 
