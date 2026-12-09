@@ -134,10 +134,13 @@ Everything except `/api/stats`, `/api/signup`, `/api/login` and `GET /api/terms`
 | `GET /api/terms` | `{version, url, required, accepted}`: the terms' current version, whether they're switched on, and whether you're clear (`false` only when they're on and you haven't accepted; `null` when not logged in) |
 | `POST /api/terms` | `{accept: true, version}`: accept them (`409` if `version` isn't the current one) |
 | `GET /api/courses?q=&sort=recent\|popular` | Courses, with their weeks counted and the models used |
-| `GET /api/courses/:id` | A course and its weeks: topics, sections, levels, models, files |
+| `GET /api/courses/:id` | A course and its weeks: topics, sections, levels, models, files, and end-of-course tests (`tests` kept with the course, each week's `courseTests`) |
+| `PUT /api/courses/:id/tests` | `{tests}`: replaces all your whole-course end-of-course tests on the course (`[]` takes them down); you need a week in it |
+| `GET /api/courses/:id/tests/:testId` | One whole-course test, with its questions |
+| `DELETE /api/courses/:id/tests/:testId` | Take one down (its author or an admin) |
 | `POST /api/weeks[?replace=id]` | Publish a `.studyweek` (body `application/zip`). `409 {mergedInto}` when your copy was merged into another week: merge into that one instead |
 | `POST /api/weeks/merge?ids=a,b,…` | Replace those weeks (copies of the same week, same course) with one merged `.studyweek`, for everyone. Refused unless it has at least as many topics, written topics and flashcards as each, and all their files. One id adds more to an already merged week |
-| `GET /api/weeks/:id/file` | Download one |
+| `GET /api/weeks/:id/file` | Download one (`X-Updated-At` says which version) |
 | `DELETE /api/weeks/:id` | Take one down (its author, whoever merged it, or the owner) |
 | `GET /api/mine` | Weeks you've published |
 | `POST /api/similar` | `{v, sig, hashes, course, module, week}`: published weeks made from the same material, or the same week of a similar course |

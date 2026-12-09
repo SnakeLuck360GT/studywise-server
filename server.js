@@ -20,7 +20,8 @@ import {
 import { config } from "./lib/config.js";
 import { TERMS_VERSION, needsTerms, termsFree, termsRequired } from "./lib/terms.js";
 import { openDb } from "./lib/db.js";
-import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekTestOf } from "./lib/studyweek.js";
+import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekCourseTestsOf, weekTestOf } from "./lib/studyweek.js";
+import { MAX_TESTS, cleanTests, testKey, testSummary as courseTestSummary } from "./lib/courseTests.js";
 import { betterName, courseKey, likelySameCourse, sameCourse, weekNumber } from "./lib/courses.js";
 import { openCloud } from "./lib/cloud.js";
 import { REPORT_REASONS, openEvents } from "./lib/events.js";
@@ -45,6 +46,7 @@ await mkdir(config.weeksDir, { recursive: true });
 await mkdir(config.requestsDir, { recursive: true });
 await mkdir(config.avatarsDir, { recursive: true });
 await mkdir(config.bannersDir, { recursive: true });
+await mkdir(config.testsDir, { recursive: true });
 const cloud = openCloud(config.cloudDir);
 const events = openEvents(config.dataDir);
 const quotaOf = (u) => (typeof u?.cloudQuota === "number" ? u.cloudQuota : config.cloudQuotaBytes);
@@ -96,6 +98,7 @@ function sessionCookie(token, maxAgeMs) {
 }
 
 const weekFile = (id) => path.join(config.weeksDir, `${id}.studyweek`);
+const testFile = (key) => path.join(config.testsDir, `${key}.json`);
 const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 
 // Profile leaderboards
@@ -198,6 +201,8 @@ function weekView(w, me) {
     cardCount: w.cardCount,
     // Its end-of-week test ({ questions, difficulty }), which comes with the week when it's added.
     test: w.test ?? null,
+    // End-of-course tests that come with it (written for this week, or a whole-course test riding in it).
+    courseTests: (w.courseTests ?? []).map((t) => ({ ...t, author: w.owner })),
     files: w.files,
     size: w.size,
     plannedWith: w.plannedWith,
@@ -251,6 +256,8 @@ function courseView(data, c, me) {
     updatedAt: c.updatedAt,
     // Week numbers an admin marked as having no content (no lectures), like reading week.
     noContent: noContentOf(c),
+    // Whole-course tests kept with it.
+    testCount: (data.courseTests ?? []).filter((t) => t.courseId === c.id).length,
     // You've published a week of it.
     mine: Boolean(me && weeks.some((w) => w.owner === me.name)),
   };
@@ -267,7 +274,28 @@ const canChange = (w, me) => w.owner === me.name || me.owner;
 // A course with no weeks left goes too.
 function dropEmptyCourses(data) {
   data.courses = data.courses.filter((c) => data.weeks.some((w) => w.courseId === c.id));
+  // Their tests go with them (the files go in tidyTestFiles).
+  data.courseTests = (data.courseTests ?? []).filter((t) => data.courses.some((c) => c.id === t.courseId));
 }
+
+/** Test files nothing lists any more (a course or account deleted, a test replaced). */
+async function tidyTestFiles() {
+  const known = new Set(((await db.read()).courseTests ?? []).map((t) => `${t.key}.json`));
+  let count = 0;
+  for (const f of await readdir(config.testsDir).catch(() => [])) {
+    if (known.has(f)) continue;
+    // One being saved right now (written before it's listed) stays.
+    const st = await stat(path.join(config.testsDir, f)).catch(() => null);
+    if (!st || Date.now() - st.mtimeMs < HOUR_MS) continue;
+    await rm(path.join(config.testsDir, f), { force: true });
+    count++;
+  }
+  return count;
+}
+const tidyTests = () => tidyTestFiles().catch((err) => console.error("Tidying test files failed:", err));
+
+/** A whole-course test as the app lists it. */
+const courseTestView = (t) => ({ id: t.key, name: t.name, author: t.owner, mcq: t.mcq, essay: t.essay, difficulty: t.difficulty, weeks: null, writtenAt: t.writtenAt, updatedAt: t.updatedAt, downloads: t.downloads ?? 0 });
 
 // Who's asking: a session cookie (the site) or an API key (the app).
 
@@ -407,6 +435,7 @@ async function publishWeek(req, res, url, me) {
       const now = new Date().toISOString();
       // The same course under any of its names, whoever started it, or a new one.
       let course = findCourse(data, meta, replaceId);
+      const sameAgain = (w) => Boolean(w?.contentHash && w.contentHash === meta.contentHash && w.courseId === course?.id);
       if (!course) {
         course = { id: newId(), name: meta.course.name, module: "", level: "", createdAt: now };
         data.courses.push(course);
@@ -416,12 +445,14 @@ async function publishWeek(req, res, url, me) {
       // The first week to say a module or level sets it.
       course.module ||= meta.course.module;
       course.level ||= meta.course.level;
-      course.updatedAt = now;
 
       // Replacing: the one asked for, or the same week of the same course published again.
       const existing = replaceId
         ? data.weeks.find((w) => w.id === replaceId && w.owner === me.name)
         : data.weeks.find((w) => w.owner === me.name && w.courseId === course.id && norm(w.label) === norm(meta.label));
+      // Sent again with nothing changed: it keeps its version, so nobody who added it is sent an "update".
+      const unchanged = sameAgain(existing);
+      if (!unchanged) course.updatedAt = now;
       if (replaceId && !existing) throw new HttpError(404, "That week isn't on the marketplace any more");
       if (!existing) {
         // Your copy of this week was merged with other people's: add to that one rather than starting another copy.
@@ -438,6 +469,8 @@ async function publishWeek(req, res, url, me) {
         writtenCount: meta.writtenCount,
         cardCount: meta.cardCount,
         test: meta.test ?? null,
+        courseTests: meta.courseTests,
+        contentHash: meta.contentHash,
         files: meta.files,
         size: buf.length,
         hashes: meta.hashes,
@@ -445,7 +478,7 @@ async function publishWeek(req, res, url, me) {
         fv: FINGERPRINT_VERSION,
         plannedWith: meta.plannedWith,
         writtenWith: meta.writtenWith,
-        updatedAt: now,
+        updatedAt: unchanged ? existing.updatedAt : now,
       });
       if (!existing) data.weeks.push(week);
       await rename(temp, weekFile(week.id));
@@ -460,6 +493,53 @@ async function publishWeek(req, res, url, me) {
   events.log(me.name, "publish", saved.id, { week: `${meta.course.name} · ${meta.label}`, bytes: buf.length, replaced: Boolean(replaceId) });
   json(res, 200, { week: saved });
   announceDone().catch((err) => console.error("Announcing done requests failed:", err));
+}
+
+// Whole-course end-of-course tests. The app sends all of yours for the course at
+// once; they replace what you sent before ([] takes them all down).
+const testPuts = new Map(); // user name → times of their recent PUTs
+
+async function putCourseTests(req, res, me, courseId) {
+  const since = Date.now() - DAY_MS;
+  const recent = (testPuts.get(me.name) ?? []).filter((t) => t > since);
+  if (recent.length >= config.uploadsPerDay * 5) throw new HttpError(429, "That's a lot of test updates for one day. Try again tomorrow.");
+  const body = await readJson(req, config.maxTestsBytes);
+  if (!Array.isArray(body.tests)) throw new HttpError(400, "Send { tests: [...] }");
+  if (body.tests.length > MAX_TESTS) throw new HttpError(400, `A course can have at most ${MAX_TESTS} of your tests`);
+  const tests = cleanTests(body.tests);
+  const before = await db.read();
+  // A message other than "Not found": the app reads that as this server not having the call.
+  if (!before.courses.some((c) => c.id === courseId)) throw new HttpError(404, "That course isn't on the marketplace any more");
+  if (!before.weeks.some((w) => w.courseId === courseId && authorsOfWeek(w).includes(me.name))) throw new HttpError(403, "Publish a week of this course first");
+  testPuts.set(me.name, [...recent, Date.now()]);
+
+  const now = new Date().toISOString();
+  const rows = tests.map((t) => {
+    const key = testKey(courseId, me.name, t.id);
+    // Whole-course: whatever weeks it says, it's kept with the course.
+    const { weeks, ...rest } = t;
+    return { key, body: rest, summary: courseTestSummary(rest) };
+  });
+  // Files first, then the list: a test listed always has its file.
+  for (const r of rows) {
+    const temp = `${testFile(r.key)}.${newId()}.tmp`;
+    await writeFile(temp, JSON.stringify(r.body));
+    await rename(temp, testFile(r.key));
+  }
+  const saved = await db.update((d) => {
+    if (!d.courses.some((c) => c.id === courseId)) throw new HttpError(404, "That course isn't on the marketplace any more");
+    d.courseTests ??= [];
+    const old = new Map(d.courseTests.filter((t) => t.courseId === courseId && t.owner === me.name).map((t) => [t.key, t]));
+    const next = rows.map((r) => {
+      const was = old.get(r.key);
+      return { key: r.key, courseId, owner: me.name, ...r.summary, weeks: null, createdAt: was?.createdAt ?? now, updatedAt: now, downloads: was?.downloads ?? 0 };
+    });
+    d.courseTests = [...d.courseTests.filter((t) => !(t.courseId === courseId && t.owner === me.name)), ...next];
+    return next;
+  });
+  await tidyTests();
+  events.log(me.name, "tests", courseId, { course: before.courses.find((c) => c.id === courseId)?.name ?? "", tests: saved.length });
+  json(res, 200, { tests: saved.map(courseTestView) });
 }
 
 // Merging: several copies of the same week (or more work into a merged week)
@@ -518,6 +598,8 @@ async function mergeWeeks(req, res, url, me) {
         writtenCount: meta.writtenCount,
         cardCount: meta.cardCount,
         test: meta.test ?? null,
+        courseTests: meta.courseTests,
+        contentHash: meta.contentHash,
         files: meta.files,
         size: buf.length,
         hashes: meta.hashes,
@@ -741,6 +823,11 @@ async function adminOverview() {
       cards: ws.reduce((n, w) => n + w.cardCount, 0),
       downloads: ws.reduce((n, w) => n + (w.downloads ?? 0), 0),
       bytes: ws.reduce((n, w) => n + sizeOf(w), 0),
+      // End-of-course tests: kept with the course, and ones that come inside its weeks.
+      tests: [
+        ...(data.courseTests ?? []).filter((t) => t.courseId === c.id).map(courseTestView),
+        ...ws.flatMap((w) => (w.courseTests ?? []).map((t) => ({ ...t, author: w.owner, inWeek: w.label }))),
+      ],
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
     };
@@ -906,10 +993,12 @@ async function adminRoutes(req, res, p, m) {
         d.sessions = d.sessions.filter((s) => s.user !== name);
         d.keys = d.keys.filter((k) => k.user !== name);
         d.weeks = d.weeks.filter((w) => w.owner !== name);
+        d.courseTests = (d.courseTests ?? []).filter((t) => t.owner !== name);
         dropEmptyCourses(d);
         return ids;
       });
       for (const id of gone) await rm(weekFile(id), { force: true });
+      await tidyTests();
       await rm(avatarFile(name), { force: true });
       await rm(bannerFile(name), { force: true });
       cloud.remove(name);
@@ -1056,9 +1145,11 @@ async function adminRoutes(req, res, p, m) {
       const ids = d.weeks.filter((w) => w.courseId === courseMatch[1]).map((w) => w.id);
       d.weeks = d.weeks.filter((w) => w.courseId !== courseMatch[1]);
       d.courses = d.courses.filter((c) => c.id !== courseMatch[1]);
+      d.courseTests = (d.courseTests ?? []).filter((t) => t.courseId !== courseMatch[1]);
       return ids;
     });
     for (const id of gone) await rm(weekFile(id), { force: true });
+    await tidyTests();
     console.log(`${me.name} deleted course ${courseMatch[1]} and ${gone.length} weeks`);
       events.log(me.name, "course-delete", courseMatch[1], { weeks: gone.length });
     return json(res, 200, { ok: true, weeks: gone.length });
@@ -1076,6 +1167,7 @@ async function adminRoutes(req, res, p, m) {
       count++;
       bytes += size;
     }
+    count += await tidyTestFiles();
     events.log(me.name, "cleanup", null, { count, bytes });
     return json(res, 200, { count, bytes });
   }
@@ -1711,7 +1803,42 @@ async function api(req, res, url) {
     const data = await db.read();
     const c = data.courses.find((x) => x.id === courseMatch[1]);
     if (!c) throw new HttpError(404, "That course isn't on the marketplace any more");
-    return json(res, 200, { course: { ...courseView(data, c, me), weeks: courseWeeks(data, c).map((w) => weekView(w, me)) } });
+    const tests = (data.courseTests ?? []).filter((t) => t.courseId === c.id).sort((a, b) => a.writtenAt.localeCompare(b.writtenAt)).map(courseTestView);
+    return json(res, 200, { course: { ...courseView(data, c, me), weeks: courseWeeks(data, c).map((w) => weekView(w, me)), tests } });
+  }
+
+  // Whole-course end-of-course tests: yours replaced all at once from the app, and each fetched with its questions.
+  const testsMatch = p.match(/^\/api\/courses\/([0-9a-f]{16})\/tests$/);
+  if (testsMatch && m === "PUT") return putCourseTests(req, res, me, testsMatch[1]);
+  const testMatch = p.match(/^\/api\/courses\/([0-9a-f]{16})\/tests\/([0-9a-f]{16})$/);
+  if (testMatch && m === "GET") {
+    const [, courseId, key] = testMatch;
+    const data = await db.read();
+    const t = (data.courseTests ?? []).find((x) => x.key === key && x.courseId === courseId);
+    const body = t && (await readFile(testFile(key), "utf8").then(JSON.parse, () => null));
+    if (!body) throw new HttpError(404, "That test isn't on the marketplace any more");
+    // Downloads count when someone adds it, not when its author or an admin on the site looks at it.
+    if (t.owner !== me.name && !(me.owner && me.via === "session")) {
+      await db.update((d) => {
+        const x = (d.courseTests ?? []).find((y) => y.key === key);
+        if (x) x.downloads = (x.downloads ?? 0) + 1;
+      });
+      events.log(me.name, "test-download", key, { test: t.name, course: data.courses.find((c) => c.id === courseId)?.name ?? "", author: t.owner });
+    }
+    return json(res, 200, { test: body });
+  }
+  if (testMatch && m === "DELETE") {
+    const [, courseId, key] = testMatch;
+    const gone = await db.update((d) => {
+      const t = (d.courseTests ?? []).find((x) => x.key === key && x.courseId === courseId);
+      if (!t) throw new HttpError(404, "That test isn't on the marketplace any more");
+      if (t.owner !== me.name && !me.owner) throw new HttpError(403, "That isn't your test");
+      d.courseTests = d.courseTests.filter((x) => x !== t);
+      return t;
+    });
+    await rm(testFile(key), { force: true });
+    events.log(me.name, "test-delete", key, { test: gone.name, author: gone.owner, byAdmin: gone.owner !== me.name });
+    return json(res, 200, { ok: true });
   }
 
   if (p === "/api/mine" && m === "GET") {
@@ -1759,6 +1886,8 @@ async function api(req, res, url) {
       "content-type": "application/octet-stream",
       "content-length": size,
       "content-disposition": `attachment; filename="${w.id}.studyweek"`,
+      // Which version this is, by this server's clock: the app records it, so a computer whose clock is behind doesn't keep updating to it.
+      "x-updated-at": w.updatedAt,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
     });
@@ -1775,6 +1904,7 @@ async function api(req, res, url) {
       return { name, author: w.owner };
     });
     await rm(weekFile(weekMatch[1]), { force: true });
+    await tidyTests();
     events.log(me.name, "take-down", weekMatch[1], { week: gone.name, author: gone.author, byAdmin: gone.author !== me.name });
     events.resolveWeek(weekMatch[1], me.name);
     return json(res, 200, { ok: true });
@@ -1848,6 +1978,7 @@ await db.update((data) => {
       continue;
     }
     for (const w of data.weeks) if (w.courseId === c.id) w.courseId = keep.id;
+    for (const t of data.courseTests ?? []) if (t.courseId === c.id) t.courseId = keep.id;
     keep.name = betterName(keep.name, c.name);
     keep.module ||= c.module;
     keep.level ||= c.level;
@@ -1885,17 +2016,27 @@ setTimeout(snapshot, 5 * 1000).unref();
 // Weeks published before tests were listed: read each one's test from its file, once.
 async function listTests() {
   const data = await db.read();
-  const todo = data.weeks.filter((w) => w.test === undefined).map((w) => w.id);
+  const todo = data.weeks.filter((w) => w.test === undefined || w.courseTests === undefined).map((w) => w.id);
   if (!todo.length) return;
   const found = new Map();
-  for (const id of todo) found.set(id, await readFile(weekFile(id)).then(weekTestOf, () => null));
+  for (const id of todo) {
+    const buf = await readFile(weekFile(id)).catch(() => null);
+    found.set(id, { test: buf ? await weekTestOf(buf) : null, courseTests: buf ? ((await weekCourseTestsOf(buf)) ?? []) : [] });
+  }
   await db.update((d) => {
-    for (const w of d.weeks) if (w.test === undefined && found.has(w.id)) w.test = found.get(w.id);
+    for (const w of d.weeks) {
+      const f = found.get(w.id);
+      if (!f) continue;
+      if (w.test === undefined) w.test = f.test;
+      if (w.courseTests === undefined) w.courseTests = f.courseTests;
+    }
   });
-  const n = [...found.values()].filter(Boolean).length;
-  console.log(`Listed the tests of ${todo.length} older week${todo.length === 1 ? "" : "s"} (${n} with one)`);
+  const n = [...found.values()].filter((f) => f.test).length;
+  const ct = [...found.values()].reduce((k, f) => k + f.courseTests.length, 0);
+  console.log(`Listed the tests of ${todo.length} older week${todo.length === 1 ? "" : "s"} (${n} with an end-of-week test, ${ct} end-of-course tests)`);
 }
 setTimeout(() => listTests().catch((err) => console.error("Listing older weeks' tests failed:", err)), 2 * 1000).unref();
+setTimeout(tidyTests, 10 * 1000).unref();
 setInterval(snapshot, HOUR_MS).unref();
 
 server.requestTimeout = 15 * 60 * 1000;

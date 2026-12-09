@@ -218,6 +218,65 @@ describe("site and app", () => {
     assert.equal((await call("/api/courses", { key: sam.key })).data.courses.length, 0);
   });
 
+  it("keeps end-of-course tests: inside weeks, and whole-course ones with the course", async () => {
+    const ann = await account("ann");
+    const bob = await account("bob");
+    const q = (type) => ({ type, q: "Why?", options: type === "mcq" ? ["a", "b"] : undefined, answer: "a", hint: "", why: "" });
+    const test = (id, over = {}) => ({ id, name: `Test ${id}`, written_at: "2026-12-01T10:00:00.000Z", setup: { kinds: ["mcq", "explain"], mcqCount: 2, essayCount: 1, difficulty: "medium" }, questions: [q("mcq"), q("mcq"), q("explain")], ...over });
+    const named = (label, extra = {}) => weekZip({ json: { ...weekJson(), course: { name: "Optics 3", module: "", level: "" }, week: { ...weekJson().week, label }, ...extra } });
+    const post = async (key, buf) => call("/api/weeks", { method: "POST", body: await buf, key, type: "application/zip" });
+
+    // Tests for a week ride inside it; broken ones are left out, not refused.
+    const w1 = (await post(ann.key, named("Week 1", { courseTests: [test("w", { weeks: ["Week 1"] }), { id: "broken" }] }))).data.week;
+    assert.equal(w1.courseTests.length, 1);
+    assert.deepEqual({ ...w1.courseTests[0] }, { id: "w", name: "Test w", mcq: 2, essay: 1, difficulty: "medium", weeks: ["Week 1"], writtenAt: "2026-12-01T10:00:00.000Z", author: "ann" });
+
+    // Sending the same week again unchanged keeps its version; a change gives it a new one.
+    await new Promise((ok) => setTimeout(ok, 20));
+    const same = (await post(ann.key, named("Week 1", { courseTests: [test("w", { weeks: ["Week 1"] }), { id: "broken" }] }))).data.week;
+    assert.equal(same.updatedAt, w1.updatedAt);
+    const changed = (await post(ann.key, named("Week 1", { courseTests: [] }))).data.week;
+    assert.notEqual(changed.updatedAt, w1.updatedAt);
+    // The download says which version it is.
+    assert.equal((await call(`/api/weeks/${w1.id}/file`, { key: bob.key })).res.headers.get("x-updated-at"), changed.updatedAt);
+
+    const courseId = w1.courseId;
+    // Only someone with a week in the course; a missing course isn't "Not found" (the app reads that as no such call).
+    assert.equal((await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("x")] }, key: bob.key })).status, 403);
+    const gone = await call(`/api/courses/0000000000000000/tests`, { method: "PUT", body: { tests: [] }, key: ann.key });
+    assert.equal(gone.status, 404);
+    assert.notEqual(gone.data.error, "Not found");
+
+    const put = await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("a"), test("b", { weeks: ["Week 2"] })] }, key: ann.key });
+    assert.equal(put.status, 200, JSON.stringify(put.data));
+    assert.equal(put.data.tests.length, 2);
+    assert.ok(put.data.tests.every((t) => t.weeks === null && t.author === "ann" && /^[0-9a-f]{16}$/.test(t.id)));
+    const course = (await call(`/api/courses/${courseId}`, { key: bob.key })).data.course;
+    assert.deepEqual(course.tests.map((t) => t.name).sort(), ["Test a", "Test b"]);
+    assert.equal(course.testCount, 2);
+
+    // Fetched with its questions; a download counts when it isn't the author's.
+    const id = course.tests.find((t) => t.name === "Test a").id;
+    const one = await call(`/api/courses/${courseId}/tests/${id}`, { key: bob.key });
+    assert.equal(one.data.test.questions.length, 3);
+    assert.equal(one.data.test.id, "a");
+    assert.equal((await call(`/api/courses/${courseId}`, { key: bob.key })).data.course.tests.find((t) => t.id === id).downloads, 1);
+
+    // Sending again replaces all of yours (same id keeps its downloads); [] takes them down.
+    const again = await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("a", { name: "Mock exam" })] }, key: ann.key });
+    assert.deepEqual(again.data.tests.map((t) => [t.id, t.name, t.downloads]), [[id, "Mock exam", 1]]);
+    // Only the author or an admin takes one down.
+    assert.equal((await call(`/api/courses/${courseId}/tests/${id}`, { method: "DELETE", key: bob.key })).status, 403);
+    await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [] }, key: ann.key });
+    assert.equal((await call(`/api/courses/${courseId}`, { key: bob.key })).data.course.tests.length, 0);
+    assert.equal((await call(`/api/courses/${courseId}/tests/${id}`, { key: bob.key })).status, 404);
+
+    // A course with no weeks left takes its tests with it.
+    await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("c")] }, key: ann.key });
+    await call(`/api/weeks/${w1.id}`, { method: "DELETE", key: ann.key });
+    assert.equal((await call(`/api/courses/${courseId}`, { key: bob.key })).status, 404);
+  });
+
   it("shares a course between everyone who publishes to its name; weeks stay theirs", async () => {
     const kim = await account("kim");
     const lee = await account("lee");
