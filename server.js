@@ -295,7 +295,7 @@ async function tidyTestFiles() {
 const tidyTests = () => tidyTestFiles().catch((err) => console.error("Tidying test files failed:", err));
 
 /** A whole-course test as the app lists it. */
-const courseTestView = (t) => ({ id: t.key, name: t.name, author: t.owner, mcq: t.mcq, essay: t.essay, difficulty: t.difficulty, weeks: null, writtenAt: t.writtenAt, updatedAt: t.updatedAt, downloads: t.downloads ?? 0, ...(t.kind === "cram" ? { kind: "cram", minutes: t.minutes ?? null } : {}) });
+const courseTestView = (t) => ({ id: t.key, name: t.name, author: t.owner, mcq: t.mcq, essay: t.essay, difficulty: t.difficulty, weeks: t.weeks ?? null, writtenAt: t.writtenAt, updatedAt: t.updatedAt, downloads: t.downloads ?? 0, ...(t.kind === "cram" ? { kind: "cram", minutes: t.minutes ?? null } : {}) });
 
 // Who's asking: a session cookie (the site) or an API key (the app).
 
@@ -516,8 +516,8 @@ async function putCourseTests(req, res, me, courseId) {
   const now = new Date().toISOString();
   const rows = tests.map((t) => {
     const key = testKey(courseId, me.name, t.id);
-    // Whole-course: whatever weeks it says, it's kept with the course.
-    const { weeks, ...rest } = t;
+    // Kept with the course: for the whole course, or for weeks the author hasn't published (it says which).
+    const rest = t.kind === "cram" ? (({ weeks, ...x }) => x)(t) : t;
     return { key, body: rest, summary: courseTestSummary(rest) };
   });
   // Files first, then the list: a test listed always has its file.
@@ -532,7 +532,7 @@ async function putCourseTests(req, res, me, courseId) {
     const old = new Map(d.courseTests.filter((t) => t.courseId === courseId && t.owner === me.name).map((t) => [t.key, t]));
     const next = rows.map((r) => {
       const was = old.get(r.key);
-      return { key: r.key, courseId, owner: me.name, ...r.summary, weeks: null, createdAt: was?.createdAt ?? now, updatedAt: now, downloads: was?.downloads ?? 0 };
+      return { key: r.key, courseId, owner: me.name, ...r.summary, createdAt: was?.createdAt ?? now, updatedAt: now, downloads: was?.downloads ?? 0 };
     });
     d.courseTests = [...d.courseTests.filter((t) => !(t.courseId === courseId && t.owner === me.name)), ...next];
     return next;

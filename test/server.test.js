@@ -250,7 +250,9 @@ describe("site and app", () => {
     const put = await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("a"), test("b", { weeks: ["Week 2"] })] }, key: ann.key });
     assert.equal(put.status, 200, JSON.stringify(put.data));
     assert.equal(put.data.tests.length, 2);
-    assert.ok(put.data.tests.every((t) => t.weeks === null && t.author === "ann" && /^[0-9a-f]{16}$/.test(t.id)));
+    assert.ok(put.data.tests.every((t) => t.author === "ann" && /^[0-9a-f]{16}$/.test(t.id)));
+    // One for weeks its author didn't publish is kept with the course, saying which weeks.
+    assert.deepEqual(put.data.tests.map((t) => [t.name, t.weeks]), [["Test a", null], ["Test b", ["Week 2"]]]);
     const course = (await call(`/api/courses/${courseId}`, { key: bob.key })).data.course;
     assert.deepEqual(course.tests.map((t) => t.name).sort(), ["Test a", "Test b"]);
     assert.equal(course.testCount, 2);
