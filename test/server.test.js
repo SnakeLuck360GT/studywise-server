@@ -262,6 +262,13 @@ describe("site and app", () => {
     assert.equal(one.data.test.id, "a");
     assert.equal((await call(`/api/courses/${courseId}`, { key: bob.key })).data.course.tests.find((t) => t.id === id).downloads, 1);
 
+    // Cram papers go the same way, listed as cram papers with their sitting.
+    const withPaper = await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("a"), test("p", { kind: "cram", cram: { minutes: 45, answerMinutes: 32 } })] }, key: ann.key });
+    const paper = withPaper.data.tests.find((t) => t.kind === "cram");
+    assert.deepEqual([paper.name, paper.minutes, paper.mcq], ["Test p", 45, 2]);
+    assert.equal(withPaper.data.tests.find((t) => t.name === "Test a").kind, undefined);
+    assert.deepEqual((await call(`/api/courses/${courseId}/tests/${paper.id}`, { key: bob.key })).data.test.cram, { minutes: 45, answerMinutes: 32 });
+
     // Sending again replaces all of yours (same id keeps its downloads); [] takes them down.
     const again = await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("a", { name: "Mock exam" })] }, key: ann.key });
     assert.deepEqual(again.data.tests.map((t) => [t.id, t.name, t.downloads]), [[id, "Mock exam", 1]]);

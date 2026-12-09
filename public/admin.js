@@ -317,7 +317,7 @@ function testRow(c, t, cols) {
   return el(
     "tr",
     { className: "child" },
-    el("td", { colSpan: cols - 3 }, el("div", { className: "child-name" }, el("span", { textContent: t.name }), badge("Test"), small(`By ${t.author} · ${where} · ${testText(t)}`))),
+    el("td", { colSpan: cols - 3 }, el("div", { className: "child-name" }, el("span", { textContent: t.name }), badge(t.kind === "cram" ? "Cram paper" : "Test"), small(`By ${t.author} · ${t.kind === "cram" ? `${t.minutes ? `${t.minutes}-minute paper · ` : ""}` : `${where} · `}${testText(t)}`))),
     el("td", { className: "num", textContent: t.inWeek ? "" : num(t.downloads ?? 0) }),
     el("td", { textContent: date(t.updatedAt ?? t.writtenAt) }),
     el("td", { className: "actions" }, actions),

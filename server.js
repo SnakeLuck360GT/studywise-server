@@ -295,7 +295,7 @@ async function tidyTestFiles() {
 const tidyTests = () => tidyTestFiles().catch((err) => console.error("Tidying test files failed:", err));
 
 /** A whole-course test as the app lists it. */
-const courseTestView = (t) => ({ id: t.key, name: t.name, author: t.owner, mcq: t.mcq, essay: t.essay, difficulty: t.difficulty, weeks: null, writtenAt: t.writtenAt, updatedAt: t.updatedAt, downloads: t.downloads ?? 0 });
+const courseTestView = (t) => ({ id: t.key, name: t.name, author: t.owner, mcq: t.mcq, essay: t.essay, difficulty: t.difficulty, weeks: null, writtenAt: t.writtenAt, updatedAt: t.updatedAt, downloads: t.downloads ?? 0, ...(t.kind === "cram" ? { kind: "cram", minutes: t.minutes ?? null } : {}) });
 
 // Who's asking: a session cookie (the site) or an API key (the app).
 
@@ -505,7 +505,7 @@ async function putCourseTests(req, res, me, courseId) {
   if (recent.length >= config.uploadsPerDay * 5) throw new HttpError(429, "That's a lot of test updates for one day. Try again tomorrow.");
   const body = await readJson(req, config.maxTestsBytes);
   if (!Array.isArray(body.tests)) throw new HttpError(400, "Send { tests: [...] }");
-  if (body.tests.length > MAX_TESTS) throw new HttpError(400, `A course can have at most ${MAX_TESTS} of your tests`);
+  if (body.tests.length > MAX_TESTS) throw new HttpError(400, `A course can have at most ${MAX_TESTS} of your tests and cram papers`);
   const tests = cleanTests(body.tests);
   const before = await db.read();
   // A message other than "Not found": the app reads that as this server not having the call.
@@ -538,7 +538,8 @@ async function putCourseTests(req, res, me, courseId) {
     return next;
   });
   await tidyTests();
-  events.log(me.name, "tests", courseId, { course: before.courses.find((c) => c.id === courseId)?.name ?? "", tests: saved.length });
+  const papers = saved.filter((t) => t.kind === "cram").length;
+  events.log(me.name, "tests", courseId, { course: before.courses.find((c) => c.id === courseId)?.name ?? "", tests: saved.length - papers, papers });
   json(res, 200, { tests: saved.map(courseTestView) });
 }
 

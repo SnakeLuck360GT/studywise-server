@@ -88,7 +88,7 @@ export function describe(a) {
     case "announce-clear":
       return frag(who, t(" cleared the announcement"));
     case "tests":
-      return d.tests ? frag(who, t(` shared ${d.tests} end-of-course test${d.tests === 1 ? "" : "s"} on `), b(d.course)) : frag(who, t(" took their end-of-course tests off "), b(d.course));
+      return d.tests ? frag(who, t(` shared ${d.tests} end-of-course test${d.tests === 1 ? "" : "s"}${d.papers ? ` and ${d.papers} cram paper${d.papers === 1 ? "" : "s"}` : ""} on `), b(d.course)) : frag(who, t(" took their end-of-course tests off "), b(d.course));
     case "test-download":
       return frag(who, t(" added the test "), b(d.test), t(" from "), b(d.course), t(" by "), person(d.author));
     case "test-delete":
