@@ -803,6 +803,29 @@ describe("site and app", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it("doesn't let a device that was behind overwrite newer work, though it wrote later", async () => {
+    const { openCloud } = await import("../lib/cloud.js");
+    const root = mkdtempSync(path.join(tmpdir(), "swc-"));
+    const c = openCloud(root);
+    const ch = (origin, at, seen, t) => ({ tbl: "courses", pk: "c1", at, origin, ...(seen === undefined ? {} : { seen }), deleted: false, row: { t } });
+    const now = () => c.pull("lee", { since: 0, device: { id: "someone-else" } }).changes[0].row.t;
+    // Both devices have the 6 December copy; the laptop keeps working.
+    c.push("lee", { changes: [ch("laptop", "2026-12-06T10:00:00.000Z", "2026-12-06T09:00:00.000Z", "6 Dec")] }, 1e9);
+    c.push("lee", { changes: [ch("laptop", "2026-12-10T10:57:00.000Z", "2026-12-10T10:50:00.000Z", "newer work")] }, 1e9);
+    // The phone, last caught up on the 6th, touches its old copy on the 10th.
+    assert.equal(c.push("lee", { changes: [ch("phone", "2026-12-10T12:06:00.000Z", "2026-12-06T10:00:00.000Z", "old copy")] }, 1e9).applied, 0);
+    assert.equal(now(), "newer work");
+    // Caught up, its next change goes through.
+    assert.equal(c.push("lee", { changes: [ch("phone", "2026-12-10T12:30:00.000Z", "2026-12-10T12:20:00.000Z", "from the phone")] }, 1e9).applied, 1);
+    assert.equal(now(), "from the phone");
+    // Changes from app versions that don't say go by time, as before.
+    assert.equal(c.push("lee", { changes: [ch("old-app", "2026-12-10T12:00:00.000Z", undefined, "older app, earlier")] }, 1e9).applied, 0);
+    assert.equal(c.push("lee", { changes: [ch("old-app", "2026-12-10T13:00:00.000Z", undefined, "older app, later")] }, 1e9).applied, 1);
+    assert.equal(c.pull("lee", { since: 0, device: { id: "x" } }).changes[0].seen, "");
+    c.closeAll();
+    rmSync(root, { recursive: true, force: true });
+  });
+
   it("takes requests for weeks, hands them out as one task a day, and finishes them when the week is published", async () => {
     const pia = await account("pia");
     const quin = await account("quin");
