@@ -558,9 +558,10 @@ async function putCourseTests(req, res, me, courseId) {
   json(res, 200, { tests: saved.map(courseTestView) });
 }
 
-// A coding walkthrough someone wrote for a published week (asked for with a
-// "walk" request, or the week's own authors): put into the stored week, so it
-// comes with the week and everyone who added it gets it as an update.
+// A coding walkthrough someone wrote for a published week that has none
+// (anyone can add one: asked for with a "walk" request, or their own): put
+// into the stored week, so it comes with the week and everyone who added it
+// gets it as an update. One that's wrong can be reported like the week.
 
 const MAX_WALKTHROUGH = 4 * 1024 * 1024;
 
@@ -571,8 +572,6 @@ async function addWalkthrough(req, res, me, id) {
   const before = await db.read();
   const w = findWeek(before, mergedTarget(before, id) ?? id);
   if (w.walkthrough?.steps) throw new HttpError(409, "That week has a coding walkthrough already");
-  const asked = (before.requests ?? []).some((r) => r.kind === "walk" && requestState(before, r).status === "open" && requestState(before, r).week?.id === w.id);
-  if (!asked && !authorsOfWeek(w).includes(me.name)) throw new HttpError(403, "Nobody has asked for a coding walkthrough for that week");
   const old = await readFile(weekFile(w.id)).catch(() => null);
   if (!old) throw new HttpError(404, "That week's file is missing");
   const buf = await withWalkthrough(old, text);

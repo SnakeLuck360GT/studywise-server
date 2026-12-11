@@ -941,9 +941,7 @@ describe("site and app", () => {
     const pub = await call("/api/weeks", { method: "POST", body: await weekZip({ json }), key: ivo.key, type: "application/zip" });
     const weekId = pub.data.week.id;
     assert.equal(pub.data.week.walkthrough, null);
-    // Not anyone can add one before it's asked for.
     const walk = JSON.stringify({ title: "Loops", language: "Python", steps: [{ read: "x", exercises: [{}] }, { read: "y", exercises: [{}] }], progress: { step: 1, done: [0] } });
-    assert.equal((await call(`/api/weeks/${weekId}/walkthrough`, { method: "POST", body: { walkthrough: walk }, key: kit.key })).status, 403);
 
     const r = (await ask(jun, { kind: "walk", weekId })).data.request;
     assert.deepEqual([r.kind, r.status, r.weekId, r.weekAuthor, r.toWrite], ["walk", "open", weekId, "ivo", null]);
