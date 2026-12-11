@@ -20,7 +20,7 @@ import {
 import { config } from "./lib/config.js";
 import { TERMS_VERSION, needsTerms, termsFree, termsRequired } from "./lib/terms.js";
 import { openDb } from "./lib/db.js";
-import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekCourseTestsOf, weekTestOf } from "./lib/studyweek.js";
+import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekCourseTestsOf, weekTestOf, weekWalkthroughOf } from "./lib/studyweek.js";
 import { MAX_TESTS, cleanTests, testKey, testSummary as courseTestSummary } from "./lib/courseTests.js";
 import { betterName, courseKey, likelySameCourse, sameCourse, weekNumber } from "./lib/courses.js";
 import { openCloud } from "./lib/cloud.js";
@@ -201,6 +201,8 @@ function weekView(w, me) {
     cardCount: w.cardCount,
     // Its end-of-week test ({ questions, difficulty }), which comes with the week when it's added.
     test: w.test ?? null,
+    // Its coding walkthroughs ({ steps, language, topics }: the week's own, and how many topics have one), which come with the week.
+    walkthrough: w.walkthrough ?? null,
     // End-of-course tests that come with it (written for this week, or a whole-course test riding in it).
     courseTests: (w.courseTests ?? []).map((t) => ({ ...t, author: w.owner })),
     files: w.files,
@@ -469,6 +471,7 @@ async function publishWeek(req, res, url, me) {
         writtenCount: meta.writtenCount,
         cardCount: meta.cardCount,
         test: meta.test ?? null,
+        walkthrough: meta.walkthrough ?? null,
         courseTests: meta.courseTests,
         contentHash: meta.contentHash,
         files: meta.files,
@@ -599,6 +602,7 @@ async function mergeWeeks(req, res, url, me) {
         writtenCount: meta.writtenCount,
         cardCount: meta.cardCount,
         test: meta.test ?? null,
+        walkthrough: meta.walkthrough ?? null,
         courseTests: meta.courseTests,
         contentHash: meta.contentHash,
         files: meta.files,
@@ -2014,15 +2018,15 @@ const snapshot = () => {
 };
 setTimeout(snapshot, 5 * 1000).unref();
 
-// Weeks published before tests were listed: read each one's test from its file, once.
+// Weeks published before tests (or coding walkthroughs) were listed: read them from each one's file, once.
 async function listTests() {
   const data = await db.read();
-  const todo = data.weeks.filter((w) => w.test === undefined || w.courseTests === undefined).map((w) => w.id);
+  const todo = data.weeks.filter((w) => w.test === undefined || w.courseTests === undefined || w.walkthrough === undefined).map((w) => w.id);
   if (!todo.length) return;
   const found = new Map();
   for (const id of todo) {
     const buf = await readFile(weekFile(id)).catch(() => null);
-    found.set(id, { test: buf ? await weekTestOf(buf) : null, courseTests: buf ? ((await weekCourseTestsOf(buf)) ?? []) : [] });
+    found.set(id, { test: buf ? await weekTestOf(buf) : null, courseTests: buf ? ((await weekCourseTestsOf(buf)) ?? []) : [], walkthrough: buf ? await weekWalkthroughOf(buf) : null });
   }
   await db.update((d) => {
     for (const w of d.weeks) {
@@ -2030,11 +2034,13 @@ async function listTests() {
       if (!f) continue;
       if (w.test === undefined) w.test = f.test;
       if (w.courseTests === undefined) w.courseTests = f.courseTests;
+      if (w.walkthrough === undefined) w.walkthrough = f.walkthrough;
     }
   });
   const n = [...found.values()].filter((f) => f.test).length;
   const ct = [...found.values()].reduce((k, f) => k + f.courseTests.length, 0);
-  console.log(`Listed the tests of ${todo.length} older week${todo.length === 1 ? "" : "s"} (${n} with an end-of-week test, ${ct} end-of-course tests)`);
+  const wt = [...found.values()].filter((f) => f.walkthrough).length;
+  console.log(`Listed the tests of ${todo.length} older week${todo.length === 1 ? "" : "s"} (${n} with an end-of-week test, ${ct} end-of-course tests, ${wt} with a coding walkthrough)`);
 }
 setTimeout(() => listTests().catch((err) => console.error("Listing older weeks' tests failed:", err)), 2 * 1000).unref();
 setTimeout(tidyTests, 10 * 1000).unref();

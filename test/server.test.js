@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import JSZip from "jszip";
-import { inspectWeek, weekTestOf } from "../lib/studyweek.js";
+import { inspectWeek, weekTestOf, weekWalkthroughOf } from "../lib/studyweek.js";
 import { courseCode, courseKey, courseTitle, likelySameCourse, sameCourse, weekNumber } from "../lib/courses.js";
 
 const PDF = Buffer.from("%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n");
@@ -97,6 +97,22 @@ describe("upload checks", () => {
     // The same, read from a stored file (weeks published before tests were listed).
     assert.deepEqual(await weekTestOf(await weekZip({ json: weekJson({ week: { ...weekJson().week, test } }) })), { questions: 3, difficulty: "exam" });
     assert.equal(await weekTestOf(Buffer.from("not a zip")), null);
+  });
+
+  it("lists a week's coding walkthroughs: the week's own and its topics'", async () => {
+    const walk = (n, language) => JSON.stringify({ title: "Loops", language, steps: Array.from({ length: n }, () => ({ read: "x", exercises: [{}] })), progress: { step: 0, done: [] } });
+    const base = weekJson();
+    assert.equal((await inspectWeek(await weekZip({ json: base }))).walkthrough, null);
+    const json = weekJson({ week: { ...base.week, walkthrough: walk(6, "Python") }, topics: base.topics.map((t, i) => (i === 0 ? { ...t, walkthrough: walk(3, "Python") } : t)) });
+    const m = await inspectWeek(await weekZip({ json }));
+    assert.deepEqual(m.walkthrough, { steps: 6, language: "Python", topics: 1 });
+    // Only a topic's own: still listed. A damaged one isn't, and doesn't stop the week.
+    const topicOnly = weekJson({ topics: base.topics.map((t, i) => (i === 0 ? { ...t, walkthrough: walk(2, null) } : t)) });
+    assert.deepEqual((await inspectWeek(await weekZip({ json: topicOnly }))).walkthrough, { steps: 0, language: null, topics: 1 });
+    assert.equal((await inspectWeek(await weekZip({ json: weekJson({ week: { ...base.week, walkthrough: "{bad" } }) }))).walkthrough, null);
+    // From a stored file (weeks published before walkthroughs were listed).
+    assert.deepEqual(await weekWalkthroughOf(await weekZip({ json })), { steps: 6, language: "Python", topics: 1 });
+    assert.equal(await weekWalkthroughOf(Buffer.from("not a zip")), null);
   });
 
   const refuses = async (buf, re) => assert.rejects(inspectWeek(buf), (e) => e.status === 400 && re.test(e.message));
