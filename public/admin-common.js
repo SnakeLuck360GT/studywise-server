@@ -93,6 +93,8 @@ export function describe(a) {
       return frag(who, t(" added the test "), b(d.test), t(" from "), b(d.course), t(" by "), person(d.author));
     case "test-delete":
       return d.byAdmin ? frag(who, t(" took down the test "), b(d.test), t(" by "), person(d.author)) : frag(who, t(" took down their test "), b(d.test));
+    case "walkthrough":
+      return frag(who, t(` wrote a ${d.steps}-step coding walkthrough for `), b(d.week), t(" by "), person(d.author));
     case "cleanup":
       return frag(who, t(` cleaned up ${d.count} leftover file${d.count === 1 ? "" : "s"} (${size(d.bytes)})`));
     default:

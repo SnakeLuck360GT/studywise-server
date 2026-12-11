@@ -20,7 +20,7 @@ import {
 import { config } from "./lib/config.js";
 import { TERMS_VERSION, needsTerms, termsFree, termsRequired } from "./lib/terms.js";
 import { openDb } from "./lib/db.js";
-import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekCourseTestsOf, weekTestOf, weekWalkthroughOf } from "./lib/studyweek.js";
+import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekCourseTestsOf, walkthroughTextOf, weekTestOf, weekWalkthroughOf, withWalkthrough } from "./lib/studyweek.js";
 import { MAX_TESTS, cleanTests, testKey, testSummary as courseTestSummary } from "./lib/courseTests.js";
 import { betterName, courseKey, likelySameCourse, sameCourse, weekNumber } from "./lib/courses.js";
 import { openCloud } from "./lib/cloud.js";
@@ -425,8 +425,19 @@ async function publishWeek(req, res, url, me) {
     throw new HttpError(429, "That's a lot of weeks for one day. Try again tomorrow.");
   }
 
-  const buf = await readBody(req, config.maxUploadBytes);
-  const meta = await inspectWeek(buf);
+  let buf = await readBody(req, config.maxUploadBytes);
+  let meta = await inspectWeek(buf);
+  // Someone else wrote this week's coding walkthrough (asked for), and your copy doesn't have it: it stays.
+  const prior = replaceId ? before.weeks.find((w) => w.id === replaceId) : before.weeks.find((w) => w.owner === me.name && w.walkthroughBy && norm(w.label) === norm(meta.label));
+  let keptWalk = null;
+  if (prior?.walkthroughBy && prior.walkthroughBy !== me.name && !meta.walkthrough?.steps) {
+    const text = await walkthroughTextOf(await readFile(weekFile(prior.id)).catch(() => null));
+    if (text) {
+      buf = await withWalkthrough(buf, text);
+      meta = await inspectWeek(buf);
+      keptWalk = prior.walkthroughBy;
+    }
+  }
   const newWeekId = newId();
   const temp = path.join(config.weeksDir, `.${newWeekId}.tmp`);
   await writeFile(temp, buf);
@@ -472,6 +483,7 @@ async function publishWeek(req, res, url, me) {
         cardCount: meta.cardCount,
         test: meta.test ?? null,
         walkthrough: meta.walkthrough ?? null,
+        walkthroughBy: meta.walkthrough?.steps ? (keptWalk ?? me.name) : null,
         courseTests: meta.courseTests,
         contentHash: meta.contentHash,
         files: meta.files,
@@ -544,6 +556,47 @@ async function putCourseTests(req, res, me, courseId) {
   const papers = saved.filter((t) => t.kind === "cram").length;
   events.log(me.name, "tests", courseId, { course: before.courses.find((c) => c.id === courseId)?.name ?? "", tests: saved.length - papers, papers });
   json(res, 200, { tests: saved.map(courseTestView) });
+}
+
+// A coding walkthrough someone wrote for a published week (asked for with a
+// "walk" request, or the week's own authors): put into the stored week, so it
+// comes with the week and everyone who added it gets it as an update.
+
+const MAX_WALKTHROUGH = 4 * 1024 * 1024;
+
+async function addWalkthrough(req, res, me, id) {
+  const body = await readJson(req, MAX_WALKTHROUGH + 1024);
+  const text = typeof body.walkthrough === "string" ? body.walkthrough : "";
+  if (!text) throw new HttpError(400, "Send the coding walkthrough");
+  const before = await db.read();
+  const w = findWeek(before, mergedTarget(before, id) ?? id);
+  if (w.walkthrough?.steps) throw new HttpError(409, "That week has a coding walkthrough already");
+  const asked = (before.requests ?? []).some((r) => r.kind === "walk" && requestState(before, r).status === "open" && requestState(before, r).week?.id === w.id);
+  if (!asked && !authorsOfWeek(w).includes(me.name)) throw new HttpError(403, "Nobody has asked for a coding walkthrough for that week");
+  const old = await readFile(weekFile(w.id)).catch(() => null);
+  if (!old) throw new HttpError(404, "That week's file is missing");
+  const buf = await withWalkthrough(old, text);
+  const meta = await inspectWeek(buf, { unwritten: true });
+  if (!meta.walkthrough?.steps) throw new HttpError(400, "That coding walkthrough can't be used");
+  const temp = path.join(config.weeksDir, `.${newId()}.tmp`);
+  await writeFile(temp, buf);
+  let saved;
+  try {
+    saved = await db.update(async (data) => {
+      const week = findWeek(data, w.id);
+      if (week.walkthrough?.steps) throw new HttpError(409, "Someone added a coding walkthrough to that week a moment ago");
+      Object.assign(week, { walkthrough: meta.walkthrough, walkthroughBy: me.name, contentHash: meta.contentHash, size: buf.length, updatedAt: new Date().toISOString() });
+      await rename(temp, weekFile(week.id));
+      return weekView(week, me);
+    });
+  } catch (err) {
+    await rm(temp, { force: true });
+    throw err;
+  }
+  const course = before.courses.find((c) => c.id === w.courseId)?.name ?? "";
+  events.log(me.name, "walkthrough", w.id, { week: `${course} · ${w.label}`, author: w.owner, steps: meta.walkthrough.steps });
+  json(res, 200, { week: saved });
+  announceDone().catch((err) => console.error("Announcing done requests failed:", err));
 }
 
 // Merging: several copies of the same week (or more work into a merged week)
@@ -1244,7 +1297,7 @@ const cleanName = (s, max = 200) => String(s ?? "").replace(/\s+/g, " ").trim().
 
 async function createRequest(req, res, me) {
   const body = await readJson(req);
-  const kind = body.kind === "write" ? "write" : "week";
+  const kind = body.kind === "write" || body.kind === "walk" ? body.kind : "week";
   const saved = await db.update((data) => {
     data.requests ??= [];
     const since = Date.now() - DAY_MS;
@@ -1256,6 +1309,13 @@ async function createRequest(req, res, me) {
       if (w.writtenCount >= w.topicCount) throw new HttpError(400, "Every topic of that week is written already");
       const c = data.courses.find((x) => x.id === w.courseId);
       r = findRequest(data, "write", { weekId: w.id });
+      r ??= { id: newId(), kind, courseId: c.id, course: { name: c.name, module: c.module, level: c.level }, number: weekNumber(w.label), label: w.label, weekId: w.id, createdBy: me.name, createdAt: now, voters: [] };
+    } else if (kind === "walk") {
+      const w = findWeek(data, mergedTarget(data, String(body.weekId ?? "")) ?? String(body.weekId ?? ""));
+      if (w.walkthrough?.steps) throw new HttpError(409, "That week has a coding walkthrough already", { weekId: w.id, courseId: w.courseId });
+      if (!w.writtenCount) throw new HttpError(400, "None of that week's topics are written yet, so there's nothing to walk through");
+      const c = data.courses.find((x) => x.id === w.courseId);
+      r = findRequest(data, "walk", { weekId: w.id });
       r ??= { id: newId(), kind, courseId: c.id, course: { name: c.name, module: c.module, level: c.level }, number: weekNumber(w.label), label: w.label, weekId: w.id, createdBy: me.name, createdAt: now, voters: [] };
     } else {
       const number = Number(body.number);
@@ -1481,7 +1541,7 @@ async function taskRoutes(req, res, p, m, me) {
       const st = requestState(data, r);
       // Done, or made partway by you (you ran out of limit): the rest goes back for someone else.
       const yours = st.week && (st.week.authors?.length ? st.week.authors : [st.week.owner]).includes(me.name);
-      if (st.status !== "done" && !yours) throw new HttpError(400, r.kind === "write" ? "That week still has topics that aren't written" : "That week isn't on the marketplace yet");
+      if (st.status !== "done" && !yours) throw new HttpError(400, r.kind === "write" ? "That week still has topics that aren't written" : r.kind === "walk" ? "That week has no coding walkthrough yet" : "That week isn't on the marketplace yet");
       t.status = "done";
       t.partial = st.status !== "done" || undefined;
       t.doneAt = new Date().toISOString();
@@ -1867,6 +1927,8 @@ async function api(req, res, url) {
 
   if (p === "/api/weeks" && m === "POST") return publishWeek(req, res, url, me);
   if (p === "/api/weeks/merge" && m === "POST") return mergeWeeks(req, res, url, me);
+  const walkMatch = p.match(/^\/api\/weeks\/([0-9a-f]{16})\/walkthrough$/);
+  if (walkMatch && m === "POST") return addWalkthrough(req, res, me, walkMatch[1]);
 
   if (p === "/api/similar" && m === "POST") {
     const body = await readJson(req, 64 * 1024);

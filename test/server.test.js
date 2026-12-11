@@ -932,6 +932,51 @@ describe("site and app", () => {
     assert.equal((await call(`/api/requests/${lone.id}`, { method: "DELETE", key: rae.key })).status, 200);
   });
 
+  it("lets people ask for a coding walkthrough of a published week, and whoever writes it adds it to the week", async () => {
+    const ivo = await account("ivo");
+    const jun = await account("jun");
+    const kit = await account("kit");
+    const ask = (who, body) => call("/api/requests", { method: "POST", body, key: who.key });
+    const json = weekJson({ course: { name: "Python 101", module: "", level: "" }, week: { ...weekJson().week, label: "Week 1" }, fingerprint: { v: 1, sig: sig(611), hashes: [] } });
+    const pub = await call("/api/weeks", { method: "POST", body: await weekZip({ json }), key: ivo.key, type: "application/zip" });
+    const weekId = pub.data.week.id;
+    assert.equal(pub.data.week.walkthrough, null);
+    // Not anyone can add one before it's asked for.
+    const walk = JSON.stringify({ title: "Loops", language: "Python", steps: [{ read: "x", exercises: [{}] }, { read: "y", exercises: [{}] }], progress: { step: 1, done: [0] } });
+    assert.equal((await call(`/api/weeks/${weekId}/walkthrough`, { method: "POST", body: { walkthrough: walk }, key: kit.key })).status, 403);
+
+    const r = (await ask(jun, { kind: "walk", weekId })).data.request;
+    assert.deepEqual([r.kind, r.status, r.weekId, r.weekAuthor, r.toWrite], ["walk", "open", weekId, "ivo", null]);
+    // Asking again votes for the same one.
+    assert.equal((await ask(kit, { kind: "walk", weekId })).data.request.id, r.id);
+    // The week's owner isn't given it; someone else is.
+    assert.notEqual((await call("/api/tasks/today", { key: ivo.key })).data.task?.request?.id, r.id);
+    const task = (await call(`/api/requests/${r.id}/take`, { method: "POST", key: kit.key })).data.task;
+    assert.equal(task.request.id, r.id);
+    assert.match((await call(`/api/tasks/${task.id}/done`, { method: "POST", body: {}, key: kit.key })).data.error, /no coding walkthrough yet/);
+
+    // A damaged one is refused; a good one goes into the week, without anyone's progress.
+    assert.equal((await call(`/api/weeks/${weekId}/walkthrough`, { method: "POST", body: { walkthrough: "{nope" }, key: kit.key })).status, 400);
+    const added = await call(`/api/weeks/${weekId}/walkthrough`, { method: "POST", body: { walkthrough: walk }, key: kit.key });
+    assert.equal(added.status, 200, JSON.stringify(added.data));
+    assert.deepEqual(added.data.week.walkthrough, { steps: 2, language: "Python", topics: 0 });
+    assert.notEqual(added.data.week.updatedAt, pub.data.week.updatedAt);
+    const file = await call(`/api/weeks/${weekId}/file`, { key: jun.key });
+    const stored = JSON.parse(await (await JSZip.loadAsync(file.data)).file("week.json").async("string"));
+    assert.deepEqual(JSON.parse(stored.week.walkthrough).progress, { step: 0, done: [] });
+    assert.equal((await call(`/api/weeks/${weekId}/walkthrough`, { method: "POST", body: { walkthrough: walk }, key: kit.key })).status, 409);
+    assert.equal((await call(`/api/tasks/${task.id}/done`, { method: "POST", body: {}, key: kit.key })).data.task.status, "done");
+    assert.equal((await call("/api/requests/mine", { key: jun.key })).data.requests.find((x) => x.id === r.id).status, "done");
+    // It has one now: nothing to ask for.
+    assert.equal((await ask(jun, { kind: "walk", weekId })).status, 409);
+
+    // The owner publishing their copy again (without it) keeps it.
+    const again = weekJson({ ...json, cards: [...json.cards, { front: "new", back: "card" }] });
+    const re = await call(`/api/weeks?replace=${weekId}`, { method: "POST", body: await weekZip({ json: again }), key: ivo.key, type: "application/zip" });
+    assert.equal(re.status, 200, JSON.stringify(re.data));
+    assert.deepEqual(re.data.week.walkthrough, { steps: 2, language: "Python", topics: 0 });
+  });
+
   it("lets anyone make a wanted week now, partway if they run out, and the rest stays wanted", async () => {
     const vic = await account("vic");
     const wes = await account("wes");
