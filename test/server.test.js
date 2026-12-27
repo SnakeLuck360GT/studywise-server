@@ -1096,7 +1096,10 @@ describe("site and app", () => {
     assert.equal((await at(s)).status, 404);
     assert.ok(!existsSync(path.join(dir, "drops", s.id)));
     assert.equal((await fetch(`${base}/api/drops/..%2f..%2fdb.json`)).status, 404);
-    assert.equal((await fetch(`${base}/send`)).status, 200);
+    const page = await fetch(`${base}/send`);
+    assert.equal(page.status, 200);
+    // The page opens each photo itself to shrink it, which it isn't allowed to without this.
+    assert.match(page.headers.get("content-security-policy"), /img-src [^;]*blob:/);
   });
 
   it("gives a printed handout's questions lasting codes, each opening its own upload", async () => {
