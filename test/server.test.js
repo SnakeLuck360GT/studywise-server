@@ -868,7 +868,7 @@ describe("site and app", () => {
     c.closeAll();
     // As this server had it before: no record of when a device caught up, only when it synced.
     const raw = new DatabaseSync(path.join(root, "lee", "sync.sqlite"));
-    raw.exec("ALTER TABLE devices DROP COLUMN caught");
+    raw.exec("ALTER TABLE devices DROP COLUMN caught; ALTER TABLE devices DROP COLUMN caught_before");
     raw.prepare("UPDATE devices SET last_sync = ? WHERE id = 'phone'").run(ago(22));
     raw.close();
     c = openCloud(root);
@@ -882,9 +882,23 @@ describe("site and app", () => {
     assert.deepEqual(got.changes.map((x) => [x.row.t, x.seen >= lie.at]), [["exam date set", true]]);
     // Something only it changed still goes up, and once it has fetched, so do its edits.
     assert.equal(c.push("lee", { device: dev("phone"), changes: [ch("phone", ago(0, 1), ago(0, 1), "only here", "c2")] }, 1e9).applied, 1);
+    await new Promise((r) => setTimeout(r, 5));
     const later = new Date().toISOString();
     assert.equal(c.push("lee", { device: dev("phone"), changes: [ch("phone", later, later, "moved on the phone")] }, 1e9).applied, 1);
     assert.equal(now(), "moved on the phone");
+    // The same when its old copy was written on while it was fetching, and only sent after.
+    const raw2 = new DatabaseSync(path.join(root, "lee", "sync.sqlite"));
+    raw2.prepare("UPDATE devices SET caught = ?, caught_before = ? WHERE id = 'phone'").run(ago(21), ago(22));
+    raw2.close();
+    c.push("lee", { device: dev("mac"), changes: [ch("mac", ago(0, 60), ago(0, 61), "date set", "c3")] }, 1e9);
+    const midway = ch("phone", new Date().toISOString(), new Date().toISOString(), "no date", "c3");
+    await new Promise((r) => setTimeout(r, 5));
+    c.pull("lee", { since: 0, device: dev("phone") });
+    assert.equal(c.push("lee", { device: dev("phone"), changes: [midway] }, 1e9).applied, 0);
+    assert.equal(now("c3"), "date set");
+    // One that keeps track, with a clock two minutes slow, isn't refused just after catching up.
+    const slow = (mins) => new Date(Date.now() - mins * 60000).toISOString();
+    assert.equal(c.push("lee", { device: dev("phone"), changes: [ch("phone", slow(2), slow(3), "slow clock", "c3")] }, 1e9).applied, 1);
     // A device's own later version replaces its earlier one, whatever they say they'd seen.
     assert.equal(c.push("lee", { device: dev("phone"), changes: [ch("phone", new Date(Date.now() + 5).toISOString(), ago(3), "and again")] }, 1e9).applied, 1);
     c.closeAll();
