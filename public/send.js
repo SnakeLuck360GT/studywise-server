@@ -61,8 +61,12 @@ function draw() {
     ...picked.map((p, i) => {
       const li = document.createElement("li");
       if (p.preview) li.append(Object.assign(document.createElement("img"), { src: p.preview, alt: `Photo ${i + 1}` }));
-      else li.append(Object.assign(document.createElement("span"), { textContent: p.name }));
-      const x = Object.assign(document.createElement("button"), { type: "button", textContent: "×", ariaLabel: `Remove ${p.name}` });
+      else {
+        const pdf = Object.assign(document.createElement("div"), { className: "pdf" });
+        pdf.append(Object.assign(document.createElement("b"), { textContent: "PDF" }), Object.assign(document.createElement("span"), { textContent: p.name.replace(/\.pdf$/i, "") }));
+        li.append(pdf);
+      }
+      const x = Object.assign(document.createElement("button"), { type: "button", ariaLabel: `Remove ${p.name}`, innerHTML: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>' });
       x.onclick = () => {
         picked = picked.filter((q) => q !== p);
         draw();
@@ -71,9 +75,11 @@ function draw() {
       return li;
     }),
   );
+  $("send").classList.toggle("picked", picked.length > 0);
   $("go").hidden = !picked.length;
   $("go").textContent = picked.length > 1 ? `Send all ${picked.length}` : "Send";
-  $("camera").textContent = picked.length ? "Take another photo" : "Take a photo";
+  $("camera").querySelector("span").textContent = picked.length ? "Add photo" : "Take a photo";
+  $("choose").querySelector("span").textContent = picked.length ? "Add files" : "Choose a PDF or photos";
 }
 
 async function add(files) {
@@ -139,33 +145,35 @@ function ready() {
 const AWAY = "Your computer isn’t answering, so there’s nothing to mark this. Open Studywise on the computer that made this code and check it’s online.";
 /** Says so while the computer isn't there: nothing can be sent until it is. */
 function reachable(on) {
-  $("message").textContent = on ? "" : AWAY;
-  $("message").className = on ? "muted" : "error";
+  const text = on ? "Your computer is ready" : AWAY;
+  // Checked every few seconds: only a change is read out.
+  if ($("message").textContent !== text) $("message").textContent = text;
+  $("message").className = on ? "on" : "error";
   $("go").disabled = !on;
 }
 
 /** After sending: whether the computer has picked it up. */
 async function collected() {
   const since = Date.now();
-  const say = (text, bad) => {
+  const say = (text, state) => {
     $("done-text").textContent = text;
-    $("done-text").className = bad ? "error" : "muted";
+    $("done").dataset.state = state;
   };
-  say("Waiting for your computer to pick it up…");
+  say("Waiting for your computer to pick it up…", "waiting");
   for (;;) {
     await new Promise((ok) => setTimeout(ok, 2000));
     if ($("done").hidden) return;
     try {
       const d = await call("");
       if (!d.sent) break;
-      if (!d.online || Date.now() - since > 60_000) say("Sent, but your computer hasn’t picked it up. Open Studywise on it and check it’s online. This is kept for a day.", true);
+      if (!d.online || Date.now() - since > 60_000) say("Sent, but your computer hasn’t picked it up. Open Studywise on it and check it’s online. This is kept for a day.", "stuck");
     } catch (e) {
       // Gone from here means it's there.
       if (/finished/.test(e.message)) break;
-      say("You seem to be offline. It was sent, but this page can’t tell if your computer has it yet.", true);
+      say("You seem to be offline. It was sent, but this page can’t tell if your computer has it yet.", "stuck");
     }
   }
-  say(`Your computer has it. Your marks show there.${printed ? " For another go, scan the code again." : ""}`);
+  say(`Your computer has it. Your marks show there.${printed ? " For another go, scan the code again." : ""}`, "got");
 }
 
 /** While a lesson's going: back to taking photos once the computer has them, under the next exercise's name. */
@@ -182,6 +190,7 @@ async function follow() {
       if (!$("done").hidden) return;
       $("sheet").hidden = $("send").hidden = $("done").hidden = true;
       $("title").textContent = "All done here";
+      $("message").className = "";
       $("message").textContent = "This link has finished. To send more, scan a new code on your computer.";
     }
     return;
@@ -195,6 +204,7 @@ async function follow() {
 function finish() {
   $("sheet").hidden = $("send").hidden = true;
   $("done").hidden = false;
+  $("message").textContent = "";
   void collected();
 }
 

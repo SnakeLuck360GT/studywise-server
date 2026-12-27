@@ -2171,7 +2171,7 @@ async function api(req, res, url) {
 
 // Pages: /account serves account.html, and so on.
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2" };
 const PAGE_HEADERS = {
   "content-security-policy": "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
@@ -2184,10 +2184,10 @@ const PAGE_HEADERS = {
 async function page(req, res, url) {
   if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Not allowed");
   const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-  const file = /^[a-z0-9-]+\.[a-z]+$/.test(name) ? name : /^[a-z0-9-]+$/.test(name) ? `${name}.html` : null;
+  const file = /^[a-z0-9-]+\.[a-z0-9]+$/.test(name) ? name : /^[a-z0-9-]+$/.test(name) ? `${name}.html` : null;
   const type = file && TYPES[path.extname(file)];
   const body = type && (await readFile(path.join(PUBLIC, file)).catch(() => null));
-  if (body) return send(res, 200, req.method === "HEAD" ? "" : body, type, PAGE_HEADERS);
+  if (body) return send(res, 200, req.method === "HEAD" ? "" : body, type, type === "font/woff2" ? { ...PAGE_HEADERS, "cache-control": "public, max-age=31536000" } : PAGE_HEADERS);
   const notFound = await readFile(path.join(PUBLIC, "404.html")).catch(() => "Not found");
   send(res, 404, notFound, "text/html; charset=utf-8", PAGE_HEADERS);
 }

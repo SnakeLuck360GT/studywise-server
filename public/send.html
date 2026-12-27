@@ -1,40 +1,54 @@
 <!doctype html>
 <html lang="en-GB">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="stylesheet" href="/send.css"><link rel="icon" href="/icon.svg"><title>Send your answers</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex"><meta name="theme-color" content="#f8f9fb" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)"><link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/send.css"><link rel="icon" href="/logo.svg"><title>Send your answers</title></head>
 <body>
+<header><img src="/logo.svg" alt="" width="30" height="30"><span>Studywise</span></header>
 <main>
-  <p class="brand">Studywise</p>
-  <h1 id="title">Loading…</h1>
-  <p id="message" class="muted" role="status"></p>
+  <div class="head">
+    <h1 id="title">Loading…</h1>
+    <p id="message" role="status"></p>
+  </div>
 
-  <section id="sheet" hidden>
-    <h2>1. Write on it</h2>
-    <button id="share" class="primary" type="button">Open in Goodnotes</button>
-    <a id="open" class="button" target="_blank" rel="noopener">Open the PDF</a>
-    <p class="muted" id="share-help">Pick Goodnotes from the list.</p>
-    <h2>2. Send it back</h2>
-    <p class="muted">In Goodnotes, export it as a PDF and save it to Files. Then come back here. This page works for a day.</p>
+  <section id="sheet" class="card" hidden>
+    <ol>
+      <li>
+        <h2>Write on it</h2>
+        <button id="share" class="primary" type="button">Open in Goodnotes</button>
+        <p class="muted" id="share-help">Pick Goodnotes from the list.</p>
+        <a id="open" class="button" target="_blank" rel="noopener">Open the PDF</a>
+      </li>
+      <li>
+        <h2>Send it back</h2>
+        <p class="muted">In Goodnotes, export it as a PDF and save it to Files. Then come back here and choose it below. This page works for a day.</p>
+      </li>
+    </ol>
   </section>
 
-  <section id="send" hidden>
+  <section id="send" class="card" hidden>
     <ul id="files" aria-label="What you’re sending"></ul>
     <div id="pick">
-      <button id="camera" type="button">Take a photo</button>
-      <button id="choose" type="button">Choose a PDF or photos</button>
+      <button id="camera" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>
+        <span>Take a photo</span>
+      </button>
+      <button id="choose" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9zM13 3v6h6M12 17v-5M9.5 14 12 11.5 14.5 14"/></svg>
+        <span>Choose a PDF or photos</span>
+      </button>
     </div>
-    <label for="note">Anything the marker should know? (optional)</label>
+    <label for="note">Note for the marker <span>Optional</span></label>
     <textarea id="note" rows="2" maxlength="2000"></textarea>
+    <p id="error" class="notice" role="alert" hidden></p>
     <button id="go" type="button" class="primary" hidden>Send</button>
-    <p id="error" class="error" role="alert" hidden></p>
-    <p class="muted small">It goes to the computer showing the code, then it’s deleted from here. Anything not collected is deleted after a day.</p>
     <input id="camera-input" type="file" accept="image/*" capture="environment" hidden>
     <input id="file-input" type="file" accept="application/pdf,image/*" multiple hidden>
   </section>
+  <p id="privacy" class="small">It goes to the computer showing the code, then it’s deleted from here. Anything not collected is deleted after a day.</p>
 
-  <section id="done" hidden>
-    <p class="tick" aria-hidden="true">✓</p>
+  <section id="done" class="card" hidden>
+    <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></div>
     <h2>Sent</h2>
-    <p class="muted" id="done-text">Look at your computer. You can close this page.</p>
+    <p id="done-text" role="status">Look at your computer. You can close this page.</p>
   </section>
 </main>
 <script type="module" src="/send.js"></script>

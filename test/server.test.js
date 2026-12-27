@@ -1100,6 +1100,7 @@ describe("site and app", () => {
     assert.equal(page.status, 200);
     // The page opens each photo itself to shrink it, which it isn't allowed to without this.
     assert.match(page.headers.get("content-security-policy"), /img-src [^;]*blob:/);
+    assert.equal((await fetch(`${base}/inter.woff2`)).headers.get("content-type"), "font/woff2");
   });
 
   it("gives a printed handout's questions lasting codes, each opening its own upload", async () => {
