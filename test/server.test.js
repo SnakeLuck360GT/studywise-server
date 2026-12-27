@@ -1107,7 +1107,9 @@ describe("site and app", () => {
     db.users.find((u) => u.name === "hboss").owner = true;
     writeFileSync(path.join(dir, "db.json"), JSON.stringify(db));
     const json = weekJson({ course: { name: "Algorithms 777", module: "", level: "" }, week: { ...weekJson().week, label: "Week 1" }, fingerprint: { v: 1, sig: sig(777), hashes: [] } });
-    const pub = (await call("/api/weeks", { method: "POST", body: await weekZip({ json }), key: lea.key, type: "application/zip" })).data.week;
+    // Its own slides: the same slides as another course's would put it in that course.
+    const files = { "files/files/lecture.pdf": Buffer.concat([PDF, Buffer.from("% handouts")]) };
+    const pub = (await call("/api/weeks", { method: "POST", body: await weekZip({ json, files }), key: lea.key, type: "application/zip" })).data.week;
     const today = async (who, q = "?handouts=1") => (await call(`/api/tasks/today${q}`, { key: who.key })).data.task;
     const flag = (who, on) => call(`/api/courses/${pub.courseId}/handouts`, { method: "POST", body: { on }, key: who.key });
     // Other tests' requests are still open: hold them all, so only the handout is left to give.
@@ -1148,7 +1150,7 @@ describe("site and app", () => {
 
     // lea publishing hers again, without it, keeps max's.
     const again = weekJson({ ...json, cards: [...json.cards, { front: "new", back: "card" }] });
-    const re = await call(`/api/weeks?replace=${pub.id}`, { method: "POST", body: await weekZip({ json: again }), key: lea.key, type: "application/zip" });
+    const re = await call(`/api/weeks?replace=${pub.id}`, { method: "POST", body: await weekZip({ json: again, files }), key: lea.key, type: "application/zip" });
     assert.equal(re.status, 200, JSON.stringify(re.data));
     assert.ok(re.data.week.topics[0].handout);
     assert.ok((await stored()).topics[0].handout);
