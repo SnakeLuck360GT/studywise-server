@@ -853,6 +853,44 @@ describe("site and app", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it("doesn't take a device's word that it's up to date when it hasn't fetched since", async () => {
+    const { openCloud } = await import("../lib/cloud.js");
+    const { DatabaseSync } = await import("node:sqlite");
+    const root = mkdtempSync(path.join(tmpdir(), "swc-"));
+    let c = openCloud(root);
+    const ago = (days, mins = 0) => new Date(Date.now() - days * 86400000 - mins * 60000).toISOString();
+    const ch = (origin, at, seen, t, pk = "c1") => ({ tbl: "courses", pk, at, origin, seen, deleted: false, row: { t } });
+    const dev = (id) => ({ id, name: id, kind: "computer" });
+    const now = (pk = "c1") => c.pull("lee", { since: 0, device: { id: "" } }).changes.find((x) => x.pk === pk)?.row.t;
+    c.push("lee", { device: dev("mac"), changes: [ch("mac", ago(22), ago(22), "old copy")] }, 1e9);
+    let got = c.pull("lee", { since: 0, device: dev("phone") });
+    assert.equal(got.more, false);
+    c.closeAll();
+    // As this server had it before: no record of when a device caught up, only when it synced.
+    const raw = new DatabaseSync(path.join(root, "lee", "sync.sqlite"));
+    raw.exec("ALTER TABLE devices DROP COLUMN caught");
+    raw.prepare("UPDATE devices SET last_sync = ? WHERE id = 'phone'").run(ago(22));
+    raw.close();
+    c = openCloud(root);
+    // The Mac sets the exam date two hours ago. The phone, away three weeks, writes on its old copy saying it's seen everything.
+    c.push("lee", { device: dev("mac"), changes: [ch("mac", ago(0, 120), ago(0, 121), "exam date set")] }, 1e9);
+    const lie = ch("phone", ago(0, 1), ago(0, 1), "no exam date");
+    assert.equal(c.push("lee", { device: dev("phone"), changes: [lie] }, 1e9).applied, 0);
+    assert.equal(now(), "exam date set");
+    // It's sent the version kept, marked as knowing of its own, so it takes it (wins() there).
+    got = c.pull("lee", { since: got.next, device: dev("phone") });
+    assert.deepEqual(got.changes.map((x) => [x.row.t, x.seen >= lie.at]), [["exam date set", true]]);
+    // Something only it changed still goes up, and once it has fetched, so do its edits.
+    assert.equal(c.push("lee", { device: dev("phone"), changes: [ch("phone", ago(0, 1), ago(0, 1), "only here", "c2")] }, 1e9).applied, 1);
+    const later = new Date().toISOString();
+    assert.equal(c.push("lee", { device: dev("phone"), changes: [ch("phone", later, later, "moved on the phone")] }, 1e9).applied, 1);
+    assert.equal(now(), "moved on the phone");
+    // A device's own later version replaces its earlier one, whatever they say they'd seen.
+    assert.equal(c.push("lee", { device: dev("phone"), changes: [ch("phone", new Date(Date.now() + 5).toISOString(), ago(3), "and again")] }, 1e9).applied, 1);
+    c.closeAll();
+    rmSync(root, { recursive: true, force: true });
+  });
+
   it("takes requests for weeks, hands them out as one task a day, and finishes them when the week is published", async () => {
     const pia = await account("pia");
     const quin = await account("quin");
