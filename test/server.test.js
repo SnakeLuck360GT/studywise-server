@@ -143,7 +143,7 @@ describe("site and app", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "swm-"));
   let server;
   before(async () => {
-    server = spawn(process.execPath, ["server.js"], { cwd: path.resolve(import.meta.dirname, ".."), env: { ...process.env, PORT: String(port), DATA_DIR: dir, TRUST_PROXY: "0", SIGNUPS_PER_DAY: "100" }, stdio: ["ignore", "pipe", "inherit"] });
+    server = spawn(process.execPath, ["server.js"], { cwd: path.resolve(import.meta.dirname, ".."), env: { ...process.env, PORT: String(port), DATA_DIR: dir, TRUST_PROXY: "0", SIGNUPS_PER_DAY: "100", DROP_AWAY_MS: "3000" }, stdio: ["ignore", "pipe", "inherit"] });
     await new Promise((ok) => server.stdout.once("data", ok));
   });
   after(() => {
@@ -1097,6 +1097,43 @@ describe("site and app", () => {
     assert.ok(!existsSync(path.join(dir, "drops", s.id)));
     assert.equal((await fetch(`${base}/api/drops/..%2f..%2fdb.json`)).status, 404);
     assert.equal((await fetch(`${base}/send`)).status, 200);
+  });
+
+  it("gives a printed handout's questions lasting codes, each opening its own upload", async () => {
+    const prints = (p = "", o = {}) => fetch(`${base}/api/drops/prints${p}`, { ...o, headers: { ...(o.key ? { "x-drop-key": o.key } : {}), "content-type": "application/json" } });
+    assert.equal((await prints("", { method: "POST", body: "{}" })).status, 400);
+    const p = await (await prints("", { method: "POST", body: JSON.stringify({ questions: { 3: "Practice 1.1", 7: "Exam question 2.1" } }) })).json();
+    assert.deepEqual(await (await prints(`/${p.id}/3`)).json(), { title: "Practice 1.1", online: true });
+    assert.equal((await prints(`/${p.id}/4`)).status, 404);
+    assert.equal((await prints(`/${p.id}`, { method: "DELETE" })).status, 403);
+    const start = async (q) => (await (await prints(`/${p.id}/${q}`, { method: "POST" })).json()).id;
+    const [a, b] = [await start(7), await start(3)];
+    const ask = async (key = p.key) => (await prints("/sent", { method: "POST", body: JSON.stringify({ prints: [{ id: p.id, key }] }) })).json();
+    const sent = async () => (await ask()).sent;
+    assert.deepEqual(await ask("0".repeat(48)), { sent: [], gone: [p.id] });
+    assert.deepEqual(await sent(), []);
+    const drop = (id, rest, o = {}) => fetch(`${base}/api/drops/${id}${rest}`, o);
+    const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100)]);
+    assert.equal((await drop(a, "/files", { method: "POST", headers: { "content-type": "application/octet-stream" }, body: JPG })).status, 200);
+    await drop(a, "/send", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    assert.deepEqual(await sent(), [{ print: p.id, id: a, q: 7 }]);
+    // The handout's key reads it, then it's gone; the code still works.
+    assert.equal((await drop(a, "/files/1", { headers: { "x-drop-key": p.key } })).status, 200);
+    assert.equal((await drop(a, "", { method: "DELETE", headers: { "x-drop-key": p.key } })).status, 200);
+    assert.deepEqual(await sent(), []);
+    assert.equal((await prints(`/${p.id}/7`)).status, 200);
+    // Studywise closed on that computer: the phone is told, and nothing goes up.
+    await new Promise((ok) => setTimeout(ok, 3100));
+    assert.equal((await (await prints(`/${p.id}/7`)).json()).online, false);
+    const away = await prints(`/${p.id}/7`, { method: "POST" });
+    assert.equal(away.status, 503);
+    assert.match((await away.json()).error, /isn't answering/);
+    assert.equal((await drop(b, "/clear", { method: "POST" })).status, 503);
+    await sent();
+    assert.equal((await prints(`/${p.id}/7`, { method: "POST" })).status, 200);
+    assert.equal((await prints(`/${p.id}`, { method: "DELETE", key: p.key })).status, 200);
+    assert.equal((await prints(`/${p.id}/7`)).status, 404);
+    assert.equal((await drop(b, "")).status, 404);
   });
 
   it("gives out a handout for each topic of a handout course, and puts it in the week", async () => {

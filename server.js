@@ -49,7 +49,7 @@ await mkdir(config.avatarsDir, { recursive: true });
 await mkdir(config.bannersDir, { recursive: true });
 await mkdir(config.testsDir, { recursive: true });
 const cloud = openCloud(config.cloudDir);
-const drops = await openDrops(config.dropsDir);
+const drops = await openDrops(config.dropsDir, config.printsDir, config.awayMs);
 const events = openEvents(config.dataDir);
 const quotaOf = (u) => (typeof u?.cloudQuota === "number" ? u.cloudQuota : config.cloudQuotaBytes);
 
@@ -663,16 +663,46 @@ async function addHandout(req, res, me, id) {
 
 const dropsOpened = new Map(); // address → times of their recent ones
 
+function countDrop(req) {
+  const ip = clientIp(req);
+  const since = Date.now() - DAY_MS;
+  for (const [k, v] of dropsOpened) if (!v.some((t) => t > since)) dropsOpened.delete(k);
+  const recent = (dropsOpened.get(ip) ?? []).filter((t) => t > since);
+  if (recent.length >= config.dropsPerDay) throw new HttpError(429, "That's a lot of uploads for one day. Try again tomorrow.");
+  dropsOpened.set(ip, [...recent, Date.now()]);
+}
+
 async function dropRoutes(req, res, p, m) {
   if (p === "/api/drops" && m === "POST") {
-    const ip = clientIp(req);
-    const since = Date.now() - DAY_MS;
-    for (const [k, v] of dropsOpened) if (!v.some((t) => t > since)) dropsOpened.delete(k);
-    const recent = (dropsOpened.get(ip) ?? []).filter((t) => t > since);
-    if (recent.length >= config.dropsPerDay) throw new HttpError(429, "That's a lot of uploads for one day. Try again tomorrow.");
     const body = await readJson(req);
-    dropsOpened.set(ip, [...recent, Date.now()]);
+    countDrop(req);
     return json(res, 200, await drops.open(body.title));
+  }
+  // A printed handout's codes, one for each question.
+  if (p === "/api/drops/prints" && m === "POST") {
+    const body = await readJson(req);
+    countDrop(req);
+    return json(res, 200, await drops.openPrint(body.questions));
+  }
+  if (p === "/api/drops/prints/sent" && m === "POST") {
+    const { prints } = await readJson(req);
+    if (!Array.isArray(prints) || prints.length > 500) throw new HttpError(400, "Say which handouts are yours");
+    return json(res, 200, await drops.sentPrints(prints.filter(Boolean)));
+  }
+  const printed = p.match(/^\/api\/drops\/prints\/([\w-]{22})(?:\/(\d{1,3}))?$/);
+  if (printed) {
+    const [, pid, q] = printed;
+    if (q && m === "GET") return json(res, 200, await drops.viewPrint(pid, q));
+    if (q && m === "POST") {
+      await drops.viewPrint(pid, q);
+      countDrop(req);
+      return json(res, 200, await drops.startPrint(pid, q));
+    }
+    if (!q && m === "DELETE") {
+      await drops.removePrint(pid, req.headers["x-drop-key"]);
+      return json(res, 200, { ok: true });
+    }
+    throw new HttpError(404, "Not found");
   }
   const one = p.match(/^\/api\/drops\/([0-9a-f]{32})(?:\/(sheet|clear|files|send|next)(?:\/(\d{1,2}))?)?$/);
   if (!one) throw new HttpError(404, "Not found");

@@ -4,7 +4,9 @@
 
 const $ = (id) => document.getElementById(id);
 const id = /^#([0-9a-f]{32})$/.exec(location.hash)?.[1];
-const base = `/api/drops/${id}`;
+// A question's code on a printed handout: #p<handout>.<question>. Sending opens an upload for it.
+const printed = /^#p([\w-]{22})\.(\d{1,3})$/.exec(location.hash);
+let base = `/api/drops/${id}`;
 const MAX_FILES = 20;
 const MAX_FILE = 12 * 1024 * 1024;
 let picked = [];
@@ -18,8 +20,8 @@ const fail = (text) => {
   $("error").hidden = !text;
 };
 
-async function call(path, options = {}) {
-  const res = await fetch(base + path, options).catch(() => {
+async function call(path, options = {}, from = base) {
+  const res = await fetch(from + path, options).catch(() => {
     throw new Error("You seem to be offline. Try again.");
   });
   const data = await res.json().catch(() => ({}));
@@ -104,6 +106,11 @@ async function send() {
   for (const b of all) b.disabled = true;
   try {
     // From the start each time, so a send that was cut off half way doesn't leave its pages in twice.
+    if (printed && !drop) {
+      const started = await call(`prints/${printed[1]}/${printed[2]}`, { method: "POST" }, "/api/drops/");
+      base = `/api/drops/${started.id}`;
+      drop = { round: 0 };
+    }
     await call("/clear", { method: "POST" });
     for (const [i, p] of picked.entries()) {
       $("go").textContent = `Sending ${i + 1} of ${picked.length}…`;
@@ -129,16 +136,50 @@ function ready() {
   draw();
 }
 
+const AWAY = "Your computer isn’t answering, so there’s nothing to mark this. Open Studywise on the computer that made this code and check it’s online.";
+/** Says so while the computer isn't there: nothing can be sent until it is. */
+function reachable(on) {
+  $("message").textContent = on ? "" : AWAY;
+  $("message").className = on ? "muted" : "error";
+  $("go").disabled = !on;
+}
+
+/** After sending: whether the computer has picked it up. */
+async function collected() {
+  const since = Date.now();
+  const say = (text, bad) => {
+    $("done-text").textContent = text;
+    $("done-text").className = bad ? "error" : "muted";
+  };
+  say("Waiting for your computer to pick it up…");
+  for (;;) {
+    await new Promise((ok) => setTimeout(ok, 2000));
+    if ($("done").hidden) return;
+    try {
+      const d = await call("");
+      if (!d.sent) break;
+      if (!d.online || Date.now() - since > 60_000) say("Sent, but your computer hasn’t picked it up. Open Studywise on it and check it’s online. This is kept for a day.", true);
+    } catch (e) {
+      // Gone from here means it's there.
+      if (/finished/.test(e.message)) break;
+      say("You seem to be offline. It was sent, but this page can’t tell if your computer has it yet.", true);
+    }
+  }
+  say(`Your computer has it. Your marks show there.${printed ? " For another go, scan the code again." : ""}`);
+}
+
 /** While a lesson's going: back to taking photos once the computer has them, under the next exercise's name. */
 async function follow() {
   if (document.hidden || sending) return;
   let d;
   try {
+    if (printed && !drop) return reachable((await call(`prints/${printed[1]}/${printed[2]}`, {}, "/api/drops/")).online);
     d = await call("");
   } catch (e) {
     // The lesson's over (or the day is): offline just tries again.
     if (navigator.onLine && /finished/.test(e.message)) {
       clearInterval(timer);
+      if (!$("done").hidden) return;
       $("sheet").hidden = $("send").hidden = $("done").hidden = true;
       $("title").textContent = "All done here";
       $("message").textContent = "This link has finished. To send more, scan a new code on your computer.";
@@ -146,14 +187,15 @@ async function follow() {
     return;
   }
   if (sending) return;
+  if ($("done").hidden) reachable(d.online);
   $("title").textContent = document.title = d.title;
   if (d.round !== drop.round && !$("done").hidden && !d.sent) ready();
   drop = d;
 }
 function finish() {
-  if (drop.follow) $("done-text").textContent = "Your feedback shows on your computer. Keep this page open for your next go.";
   $("sheet").hidden = $("send").hidden = true;
   $("done").hidden = false;
+  void collected();
 }
 
 for (const [button, input] of [["camera", "camera-input"], ["choose", "file-input"]]) {
@@ -185,8 +227,8 @@ function offerSheet(title) {
 }
 
 try {
-  if (!id) throw new Error("Scan the code on your computer again to open this page.");
-  const d = (drop = await call(""));
+  if (!id && !printed) throw new Error("Scan the code on your computer again to open this page.");
+  const d = printed ? await call(`prints/${printed[1]}/${printed[2]}`, {}, "/api/drops/") : (drop = await call(""));
   $("title").textContent = d.title;
   document.title = d.title;
   if (d.sent) finish();
@@ -195,6 +237,7 @@ try {
     $("send").hidden = false;
     draw();
   }
+  if (!d.sent) reachable(d.online);
   timer = setInterval(follow, 2500);
 } catch (e) {
   $("title").textContent = "This link doesn’t work";
