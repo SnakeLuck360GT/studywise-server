@@ -1038,6 +1038,124 @@ describe("site and app", () => {
     assert.deepEqual(re.data.week.walkthrough, { steps: 2, language: "Python", topics: 0 });
   });
 
+  it("passes a photo from a phone to a computer without an account, and keeps nothing", async () => {
+    const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1)]);
+    const open = async (title) => (await call("/api/drops", { method: "POST", body: { title } })).data;
+    const at = (d, p = "", o = {}) => fetch(`${base}/api/drops/${d.id}${p}`, { ...o, headers: { ...(o.key ? { "x-drop-key": o.key } : {}), ...(o.type ? { "content-type": o.type } : {}) } });
+    const put = (d, body) => at(d, "/files", { method: "POST", body, type: "application/octet-stream" });
+    const send = (d, note = "") => at(d, "/send", { method: "POST", type: "application/json", body: JSON.stringify({ note }) });
+    const d = await open("Exam question 1.1");
+    assert.match(d.id, /^[0-9a-f]{32}$/);
+
+    // The phone sees what it's for, and nothing it could read them with.
+    const seen = await (await at(d)).json();
+    assert.deepEqual([seen.title, seen.sent, seen.sheet, "key" in seen], ["Exam question 1.1", false, false, false]);
+    assert.equal((await send(d)).status, 400);
+    assert.equal((await put(d, Buffer.from("<script>alert(1)</script>"))).status, 400);
+    assert.equal((await put(d, JPG)).status, 200);
+    // Cut off and sent again: once, not twice.
+    assert.equal((await at(d, "/clear", { method: "POST" })).status, 200);
+    await put(d, JPG);
+    await put(d, PDF);
+    // Not there for the computer until they've all been sent.
+    assert.deepEqual(await (await at(d, "/files", { key: d.key })).json(), { sent: false, note: "", files: [] });
+    assert.equal((await at(d, "/files/1", { key: d.key })).status, 404);
+    await send(d, "Q2 is on the back");
+    assert.equal((await put(d, JPG)).status, 409);
+
+    // Only the computer's key reads or deletes them.
+    assert.equal((await at(d, "/files", {})).status, 403);
+    assert.equal((await at(d, "/files/1", { key: "0".repeat(48) })).status, 403);
+    assert.equal((await at(d, "", { method: "DELETE" })).status, 403);
+    assert.deepEqual(await (await at(d, "/files", { key: d.key })).json(), { sent: true, note: "Q2 is on the back", files: [{ n: 1, type: "image/jpeg" }, { n: 2, type: "application/pdf" }] });
+    assert.deepEqual(Buffer.from(await (await at(d, "/files/1", { key: d.key })).arrayBuffer()), JPG);
+
+    // A lesson: collected, so those go, and the same link waits for the next exercise.
+    const next = (body) => at(d, "/next", { method: "POST", key: d.key, type: "application/json", body: JSON.stringify(body) });
+    assert.equal((await next({ title: "Practice 1.1" })).status, 409);
+    assert.equal((await next({ title: "Practice 1.1", collected: true })).status, 200);
+    const after = await (await at(d)).json();
+    assert.deepEqual([after.title, after.sent, after.follow, after.round], ["Practice 1.1", false, true, 1]);
+    assert.ok(!existsSync(path.join(dir, "drops", d.id, "01.jpg")));
+    await put(d, JPG);
+    await send(d);
+    assert.equal((await at(d, "", { method: "DELETE", key: d.key })).status, 200);
+    assert.equal((await at(d)).status, 404);
+    assert.ok(!existsSync(path.join(dir, "drops", d.id)));
+
+    // The blank handout, for the iPad that scanned it.
+    const s = await open("Handout");
+    assert.equal((await at(s, "/sheet", { method: "PUT", body: PDF })).status, 403);
+    assert.equal((await at(s, "/sheet", { method: "PUT", key: s.key, body: JPG })).status, 400);
+    assert.equal((await at(s, "/sheet", { method: "PUT", key: s.key, body: PDF })).status, 200);
+    const sheet = await at(s, "/sheet");
+    assert.deepEqual([sheet.headers.get("content-type"), (await (await at(s)).json()).sheet], ["application/pdf", true]);
+    // A day old: gone, whether or not anyone looked.
+    const file = path.join(dir, "drops", s.id, "drop.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), at: Date.now() - 25 * 60 * 60 * 1000 }));
+    assert.equal((await at(s)).status, 404);
+    assert.ok(!existsSync(path.join(dir, "drops", s.id)));
+    assert.equal((await fetch(`${base}/api/drops/..%2f..%2fdb.json`)).status, 404);
+    assert.equal((await fetch(`${base}/send`)).status, 200);
+  });
+
+  it("gives out a handout for each topic of a handout course, and puts it in the week", async () => {
+    const lea = await account("lea");
+    const max = await account("max");
+    const boss = await account("hboss");
+    const db = JSON.parse(readFileSync(path.join(dir, "db.json"), "utf8"));
+    db.users.find((u) => u.name === "hboss").owner = true;
+    writeFileSync(path.join(dir, "db.json"), JSON.stringify(db));
+    const json = weekJson({ course: { name: "Algorithms 777", module: "", level: "" }, week: { ...weekJson().week, label: "Week 1" }, fingerprint: { v: 1, sig: sig(777), hashes: [] } });
+    const pub = (await call("/api/weeks", { method: "POST", body: await weekZip({ json }), key: lea.key, type: "application/zip" })).data.week;
+    const today = async (who, q = "?handouts=1") => (await call(`/api/tasks/today${q}`, { key: who.key })).data.task;
+    const flag = (who, on) => call(`/api/courses/${pub.courseId}/handouts`, { method: "POST", body: { on }, key: who.key });
+    // Other tests' requests are still open: hold them all, so only the handout is left to give.
+    await new Promise((ok) => setTimeout(ok, 300));
+    const only = JSON.parse(readFileSync(path.join(dir, "db.json"), "utf8"));
+    const others = { requests: only.requests, tasks: only.tasks };
+    only.requests = [];
+    only.tasks = [];
+    writeFileSync(path.join(dir, "db.json"), JSON.stringify(only));
+
+    assert.equal(await today(max), null);
+    assert.equal((await flag(lea, true)).status, 403);
+    assert.equal((await flag(boss, true)).status, 200);
+    assert.equal((await call(`/api/courses/${pub.courseId}`, { key: max.key })).data.course.handouts, true);
+    // An app that doesn't know about handouts isn't given one.
+    assert.equal(await today(max, ""), null);
+    const task = await today(max);
+    // The written topic, not the one that's only planned.
+    assert.deepEqual([task.request.kind, task.request.topic, task.request.weekId], ["hand", "Photoelectric effect", pub.id]);
+    assert.equal(await today(max, ""), null);
+    // Not listed among the weeks people asked for.
+    assert.equal((await call("/api/requests", { key: max.key })).data.requests.length, 0);
+    assert.match((await call(`/api/tasks/${task.id}/done`, { method: "POST", body: {}, key: max.key })).data.error, /no handout yet/);
+
+    const handout = JSON.stringify({ title: "Photoelectric effect", aims: ["Use it"], blocks: [{ type: "question", kind: "example", stem: "Find E", parts: [{ q: "E?", answer: "1", points: ["E = hf"] }] }], results: { 0: { got: [0] } } });
+    const add = (topic, h, who = max) => call(`/api/weeks/${pub.id}/handout`, { method: "POST", body: { topic, handout: h }, key: who.key });
+    assert.equal((await add("Photoelectric effect", "{}")).status, 400);
+    assert.equal((await add("Nope", handout)).status, 404);
+    const ok = await add("Photoelectric effect", handout);
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.deepEqual(ok.data.week.topics.map((t) => Boolean(t.handout)), [true, false]);
+    assert.equal((await add("Photoelectric effect", handout)).status, 409);
+    const done = (await call(`/api/tasks/${task.id}/done`, { method: "POST", body: {}, key: max.key })).data.task;
+    assert.deepEqual([done.status, done.request.doneBy], ["done", ["max"]]);
+    const stored = async () => JSON.parse(await (await JSZip.loadAsync((await call(`/api/weeks/${pub.id}/file`, { key: max.key })).data)).file("week.json").async("string"));
+    // Without max's own marks in it.
+    assert.deepEqual(JSON.parse((await stored()).topics[0].handout).results, {});
+
+    // lea publishing hers again, without it, keeps max's.
+    const again = weekJson({ ...json, cards: [...json.cards, { front: "new", back: "card" }] });
+    const re = await call(`/api/weeks?replace=${pub.id}`, { method: "POST", body: await weekZip({ json: again }), key: lea.key, type: "application/zip" });
+    assert.equal(re.status, 200, JSON.stringify(re.data));
+    assert.ok(re.data.week.topics[0].handout);
+    assert.ok((await stored()).topics[0].handout);
+    await new Promise((ok) => setTimeout(ok, 300));
+    writeFileSync(path.join(dir, "db.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(dir, "db.json"), "utf8")), ...others }));
+  });
+
   it("lets anyone make a wanted week now, partway if they run out, and the rest stays wanted", async () => {
     const vic = await account("vic");
     const wes = await account("wes");

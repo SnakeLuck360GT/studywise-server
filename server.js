@@ -20,10 +20,11 @@ import {
 import { config } from "./lib/config.js";
 import { TERMS_VERSION, needsTerms, termsFree, termsRequired } from "./lib/terms.js";
 import { openDb } from "./lib/db.js";
-import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekCourseTestsOf, walkthroughTextOf, weekTestOf, weekWalkthroughOf, withWalkthrough } from "./lib/studyweek.js";
+import { FINGERPRINT_VERSION, MAX_HANDOUT, checkSourceFile, inspectWeek, keepHandouts, sameTopic, signatureOf, similarity, weekCourseTestsOf, walkthroughTextOf, weekTestOf, weekWalkthroughOf, withHandout, withWalkthrough } from "./lib/studyweek.js";
 import { MAX_TESTS, cleanTests, isWorksheet, testKey, testSummary as courseTestSummary } from "./lib/courseTests.js";
 import { betterName, courseKey, likelySameCourse, sameCourse, weekNumber } from "./lib/courses.js";
 import { openCloud } from "./lib/cloud.js";
+import { MAX_DROP_FILE, openDrops } from "./lib/drops.js";
 import { REPORT_REASONS, openEvents } from "./lib/events.js";
 import { WEEKS_PER_MODULE, checkWeekNumber, findRequest, listRequests, noContent, noContentOf, requestCourse, requestState, requestView, takeRequest, taskFor, taskView, unwrittenOf } from "./lib/requests.js";
 
@@ -48,6 +49,7 @@ await mkdir(config.avatarsDir, { recursive: true });
 await mkdir(config.bannersDir, { recursive: true });
 await mkdir(config.testsDir, { recursive: true });
 const cloud = openCloud(config.cloudDir);
+const drops = await openDrops(config.dropsDir);
 const events = openEvents(config.dataDir);
 const quotaOf = (u) => (typeof u?.cloudQuota === "number" ? u.cloudQuota : config.cloudQuotaBytes);
 
@@ -260,6 +262,8 @@ function courseView(data, c, me) {
     updatedAt: c.updatedAt,
     // Week numbers an admin marked as having no content (no lectures), like reading week.
     noContent: noContentOf(c),
+    // An admin wants a handout for every topic of it: they're given out as tasks.
+    handouts: Boolean(c.handouts),
     // Whole-course tests kept with it.
     testCount: (data.courseTests ?? []).filter((t) => t.courseId === c.id && !isWorksheet(t)).length,
     // You've published a week of it.
@@ -440,6 +444,15 @@ async function publishWeek(req, res, url, me) {
       keptWalk = prior.walkthroughBy;
     }
   }
+  // Handouts other people wrote for it on the marketplace stay with it.
+  const last = replaceId ? prior : before.weeks.find((w) => w.owner === me.name && norm(w.label) === norm(meta.label) && w.courseId === findCourse(before, meta, null)?.id);
+  if (last?.topics.some((t) => t.handout)) {
+    const kept = await keepHandouts(buf, [await readFile(weekFile(last.id)).catch(() => null)]);
+    if (kept !== buf) {
+      buf = kept;
+      meta = await inspectWeek(buf);
+    }
+  }
   const newWeekId = newId();
   const temp = path.join(config.weeksDir, `.${newWeekId}.tmp`);
   await writeFile(temp, buf);
@@ -601,6 +614,111 @@ async function addWalkthrough(req, res, me, id) {
   announceDone().catch((err) => console.error("Announcing done requests failed:", err));
 }
 
+// A handout someone wrote for a topic of a published week that has none (a
+// task, or their own), put into the stored week the same way.
+
+async function addHandout(req, res, me, id) {
+  const body = await readJson(req, MAX_HANDOUT + 4096);
+  const title = String(body.topic ?? "");
+  const before = await db.read();
+  const w = findWeek(before, mergedTarget(before, id) ?? id);
+  const free = (week) => {
+    const t = week.topics.find((x) => sameTopic(x.title, title));
+    if (!t) throw new HttpError(404, "That topic isn't in the week any more");
+    if (t.handout) throw new HttpError(409, "That topic has a handout already");
+  };
+  free(w);
+  const old = await readFile(weekFile(w.id)).catch(() => null);
+  if (!old) throw new HttpError(404, "That week's file is missing");
+  const buf = await withHandout(old, title, body.handout);
+  const meta = await inspectWeek(buf, { unwritten: true });
+  const temp = path.join(config.weeksDir, `.${newId()}.tmp`);
+  await writeFile(temp, buf);
+  let saved;
+  try {
+    saved = await db.update(async (data) => {
+      const week = findWeek(data, w.id);
+      free(week);
+      // Someone changed the week while this was being put in: theirs stays, and the app sends this again.
+      if (week.contentHash !== w.contentHash) throw new HttpError(503, "That week just changed. Try again.");
+      const now = new Date().toISOString();
+      Object.assign(week, { topics: meta.topics, contentHash: meta.contentHash, size: buf.length, updatedAt: now });
+      const course = data.courses.find((c) => c.id === week.courseId);
+      if (course) course.updatedAt = now;
+      for (const r of data.requests ?? []) if (r.kind === "hand" && (mergedTarget(data, r.weekId) ?? r.weekId) === week.id && sameTopic(r.topic, title)) r.by = me.name;
+      await rename(temp, weekFile(week.id));
+      return weekView(week, me);
+    });
+  } catch (err) {
+    await rm(temp, { force: true });
+    throw err;
+  }
+  const course = before.courses.find((c) => c.id === w.courseId)?.name ?? "";
+  events.log(me.name, "handout", w.id, { week: `${course} · ${w.label}`, author: w.owner, topic: title.slice(0, 200) });
+  json(res, 200, { week: saved });
+}
+
+// Temporary uploads from a phone to a computer (lib/drops.js). No account: the
+// link is the permission, so they're limited by address instead.
+
+const dropsOpened = new Map(); // address → times of their recent ones
+
+async function dropRoutes(req, res, p, m) {
+  if (p === "/api/drops" && m === "POST") {
+    const ip = clientIp(req);
+    const since = Date.now() - DAY_MS;
+    for (const [k, v] of dropsOpened) if (!v.some((t) => t > since)) dropsOpened.delete(k);
+    const recent = (dropsOpened.get(ip) ?? []).filter((t) => t > since);
+    if (recent.length >= config.dropsPerDay) throw new HttpError(429, "That's a lot of uploads for one day. Try again tomorrow.");
+    const body = await readJson(req);
+    dropsOpened.set(ip, [...recent, Date.now()]);
+    return json(res, 200, await drops.open(body.title));
+  }
+  const one = p.match(/^\/api\/drops\/([0-9a-f]{32})(?:\/(sheet|clear|files|send|next)(?:\/(\d{1,2}))?)?$/);
+  if (!one) throw new HttpError(404, "Not found");
+  const [, id, what, n] = one;
+  const key = req.headers["x-drop-key"];
+  if (!what && m === "GET") return json(res, 200, await drops.view(id));
+  if (!what && m === "DELETE") {
+    await drops.remove(id, key);
+    return json(res, 200, { ok: true });
+  }
+  if (what === "sheet" && m === "PUT") {
+    await drops.setSheet(id, key, await readBody(req, MAX_DROP_FILE, "Files"));
+    return json(res, 200, { ok: true });
+  }
+  const FILE = { "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" };
+  if (what === "sheet" && m === "GET") {
+    const s = await drops.sheet(id);
+    // Not sandboxed: Safari's PDF viewer won't open in a sandboxed page.
+    return send(res, 200, s.buf, "application/pdf", { "x-content-type-options": "nosniff", "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(`${s.title}.pdf`)}` });
+  }
+  if (what === "clear" && m === "POST") {
+    await drops.clear(id);
+    return json(res, 200, { ok: true });
+  }
+  if (what === "files" && !n && m === "POST") {
+    // Not a type a form on another site can send.
+    if (!req.headers["content-type"]?.startsWith("application/octet-stream")) throw new HttpError(415, "Send the file as application/octet-stream");
+    return json(res, 200, await drops.add(id, await readBody(req, MAX_DROP_FILE, "Files")));
+  }
+  if (what === "next" && m === "POST") {
+    const body = await readJson(req);
+    await drops.next(id, key, body.title, body.collected === true);
+    return json(res, 200, { ok: true });
+  }
+  if (what === "send" && m === "POST") {
+    await drops.finish(id, (await readJson(req)).note);
+    return json(res, 200, { ok: true });
+  }
+  if (what === "files" && !n && m === "GET") return json(res, 200, await drops.status(id, key));
+  if (what === "files" && n && m === "GET") {
+    const f = await drops.file(id, key, Number(n));
+    return send(res, 200, f.buf, f.type, FILE);
+  }
+  throw new HttpError(404, "Not found");
+}
+
 // Merging: several copies of the same week (or more work into a merged week)
 // become one week, for everyone. The app does the merging (it has the topics
 // and knows what repeats); the server checks nothing was lost and swaps the
@@ -625,8 +743,13 @@ async function mergeWeeks(req, res, url, me) {
     throw new HttpError(429, "That's a lot of weeks for one day. Try again tomorrow.");
   }
 
-  const buf = await readBody(req, config.maxUploadBytes);
-  const meta = await inspectWeek(buf);
+  let buf = await readBody(req, config.maxUploadBytes);
+  let meta = await inspectWeek(buf);
+  const withThem = before.weeks.filter((w) => ids.includes(w.id) && w.topics.some((t) => t.handout));
+  if (withThem.length) {
+    buf = await keepHandouts(buf, await Promise.all(withThem.map((w) => readFile(weekFile(w.id)).catch(() => null))));
+    meta = await inspectWeek(buf);
+  }
   const newWeekId = newId();
   const temp = path.join(config.weeksDir, `.${newWeekId}.tmp`);
   await writeFile(temp, buf);
@@ -1497,11 +1620,11 @@ async function requestRoutes(req, res, url, p, m, me) {
   throw new HttpError(404, "Not found");
 }
 
-async function taskRoutes(req, res, p, m, me) {
+async function taskRoutes(req, res, url, p, m, me) {
   // Today's task: the one you have, or a new one if there's a week waiting.
   if (p === "/api/tasks/today" && m === "GET") {
     const out = await db.update((data) => {
-      const t = taskFor(data, me, newId);
+      const t = taskFor(data, me, newId, Date.now(), { handouts: url.searchParams.get("handouts") === "1" });
       return { task: t ? taskView(data, t, me) : null, on: !me.noTasks };
     });
     return json(res, 200, out);
@@ -1543,7 +1666,7 @@ async function taskRoutes(req, res, p, m, me) {
       const st = requestState(data, r);
       // Done, or made partway by you (you ran out of limit): the rest goes back for someone else.
       const yours = st.week && (st.week.authors?.length ? st.week.authors : [st.week.owner]).includes(me.name);
-      if (st.status !== "done" && !yours) throw new HttpError(400, r.kind === "write" ? "That week still has topics that aren't written" : r.kind === "walk" ? "That week has no coding walkthrough yet" : "That week isn't on the marketplace yet");
+      if (st.status !== "done" && (!yours || r.kind === "hand")) throw new HttpError(400, r.kind === "write" ? "That week still has topics that aren't written" : r.kind === "walk" ? "That week has no coding walkthrough yet" : r.kind === "hand" ? "That topic has no handout yet" : "That week isn't on the marketplace yet");
       t.status = "done";
       t.partial = st.status !== "done" || undefined;
       t.doneAt = new Date().toISOString();
@@ -1572,6 +1695,7 @@ async function api(req, res, url) {
     const a = (await db.read()).announcement;
     return json(res, 200, { announcement: a && (!a.until || a.until > new Date().toISOString()) ? a : null });
   }
+  if (p === "/api/drops" || p.startsWith("/api/drops/")) return dropRoutes(req, res, p, m);
   if (p === "/api/login" && m === "POST") return login(req, res);
   // The terms' current version, and whether you've accepted it (when you're logged in or send a key).
   if (p === "/api/terms" && m === "GET") {
@@ -1602,7 +1726,7 @@ async function api(req, res, url) {
   if (p === "/api/cloud" || p.startsWith("/api/cloud/")) return cloudRoutes(req, res, url, p, m, me);
   if (p === "/api/requests" || p.startsWith("/api/requests/")) return requestRoutes(req, res, url, p, m, me);
   if (p === "/api/events" && m === "GET") return liveEvents(req, res, me);
-  if (p.startsWith("/api/tasks/")) return taskRoutes(req, res, p, m, me);
+  if (p.startsWith("/api/tasks/")) return taskRoutes(req, res, url, p, m, me);
 
   // The leaderboard: everyone's sharing and (for people syncing through the cloud) studying, for people logged in.
   if (p === "/api/leaderboard" && m === "GET") {
@@ -1786,6 +1910,21 @@ async function api(req, res, url) {
     });
   }
 
+  // Admins mark a course as a handout course: a handout for each of its topics is given out as tasks.
+  const handoutsMatch = p.match(/^\/api\/courses\/([0-9a-f]{16})\/handouts$/);
+  if (handoutsMatch && m === "POST") {
+    if (!me.owner) throw new HttpError(403, "Only admins can do this");
+    const on = (await readJson(req)).on !== false;
+    const name = await db.update((data) => {
+      const c = data.courses.find((x) => x.id === handoutsMatch[1]);
+      if (!c) throw new HttpError(404, "That course isn't on the marketplace any more");
+      c.handouts = on || undefined;
+      return c.name;
+    });
+    events.log(me.name, "handouts", handoutsMatch[1], { course: name, on });
+    return json(res, 200, { handouts: on });
+  }
+
   // Admins mark weeks of a course as having no content (no lectures that week): nobody asks for them or is given them.
   const noContentMatch = p.match(/^\/api\/courses\/([0-9a-f]{16})\/no-content$/);
   if (noContentMatch && m === "POST") {
@@ -1931,6 +2070,9 @@ async function api(req, res, url) {
   if (p === "/api/weeks/merge" && m === "POST") return mergeWeeks(req, res, url, me);
   const walkMatch = p.match(/^\/api\/weeks\/([0-9a-f]{16})\/walkthrough$/);
   if (walkMatch && m === "POST") return addWalkthrough(req, res, me, walkMatch[1]);
+
+  const handoutMatch = p.match(/^\/api\/weeks\/([0-9a-f]{16})\/handout$/);
+  if (handoutMatch && m === "POST") return addHandout(req, res, me, handoutMatch[1]);
 
   if (p === "/api/similar" && m === "POST") {
     const body = await readJson(req, 64 * 1024);
@@ -2107,6 +2249,10 @@ async function listTests() {
   console.log(`Listed the tests of ${todo.length} older week${todo.length === 1 ? "" : "s"} (${n} with an end-of-week test, ${ct} end-of-course tests, ${wt} with a coding walkthrough)`);
 }
 setTimeout(() => listTests().catch((err) => console.error("Listing older weeks' tests failed:", err)), 2 * 1000).unref();
+// Uploads nobody collected go a day after they were opened.
+const sweepDrops = () => drops.sweep().catch((err) => console.error("Deleting old uploads failed:", err));
+void sweepDrops();
+setInterval(sweepDrops, 10 * 60 * 1000).unref();
 setTimeout(tidyTests, 10 * 1000).unref();
 setInterval(snapshot, HOUR_MS).unref();
 

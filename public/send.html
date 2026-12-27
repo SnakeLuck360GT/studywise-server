@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en-GB">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="stylesheet" href="/send.css"><link rel="icon" href="/icon.svg"><title>Send your answers</title></head>
+<body>
+<main>
+  <p class="brand">Studywise</p>
+  <h1 id="title">Loading…</h1>
+  <p id="message" class="muted" role="status"></p>
+
+  <section id="sheet" hidden>
+    <h2>1. Write on it</h2>
+    <button id="share" class="primary" type="button">Open in Goodnotes</button>
+    <a id="open" class="button" target="_blank" rel="noopener">Open the PDF</a>
+    <p class="muted" id="share-help">Pick Goodnotes from the list.</p>
+    <h2>2. Send it back</h2>
+    <p class="muted">In Goodnotes, export it as a PDF and save it to Files. Then come back here. This page works for a day.</p>
+  </section>
+
+  <section id="send" hidden>
+    <ul id="files" aria-label="What you’re sending"></ul>
+    <div id="pick">
+      <button id="camera" type="button">Take a photo</button>
+      <button id="choose" type="button">Choose a PDF or photos</button>
+    </div>
+    <label for="note">Anything the marker should know? (optional)</label>
+    <textarea id="note" rows="2" maxlength="2000"></textarea>
+    <button id="go" type="button" class="primary" hidden>Send</button>
+    <p id="error" class="error" role="alert" hidden></p>
+    <p class="muted small">It goes to the computer showing the code, then it’s deleted from here. Anything not collected is deleted after a day.</p>
+    <input id="camera-input" type="file" accept="image/*" capture="environment" hidden>
+    <input id="file-input" type="file" accept="application/pdf,image/*" multiple hidden>
+  </section>
+
+  <section id="done" hidden>
+    <p class="tick" aria-hidden="true">✓</p>
+    <h2>Sent</h2>
+    <p class="muted" id="done-text">Look at your computer. You can close this page.</p>
+  </section>
+</main>
+<script type="module" src="/send.js"></script>
+</body>
+</html>

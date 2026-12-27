@@ -7,6 +7,8 @@
 //   delete-user <name>          remove an account, its keys and everything it published
 //   list                        accounts, with how many weeks each has published
 //   weeks                       every published week
+//   handout-courses             courses, and which have handouts given out as tasks
+//   handout-course <id> [--off] give out handouts for a course's topics as tasks (or stop)
 //   delete-week <id>            take a week down
 
 import { rm } from "node:fs/promises";
@@ -96,6 +98,21 @@ switch (cmd) {
     }
     break;
   }
+  case "handout-courses": {
+    for (const c of (await db.read()).courses) console.log(`${c.id}  ${c.handouts ? "handouts" : "-       "}  ${c.name}`);
+    break;
+  }
+  case "handout-course": {
+    const on = !flags.includes("--off");
+    const name = await db.update((d) => {
+      const c = d.courses.find((x) => x.id === arg);
+      if (!c) fail(`No course ${arg}`);
+      c.handouts = on || undefined;
+      return c.name;
+    });
+    console.log(on ? `Handouts for ${name} are given out as tasks` : `Handouts for ${name} aren't given out any more`);
+    break;
+  }
   case "delete-week": {
     await db.update((d) => {
       if (!d.weeks.some((w) => w.id === arg)) fail(`No week ${arg}`);
@@ -107,5 +124,5 @@ switch (cmd) {
     break;
   }
   default:
-    console.log("Commands: add-user <name> [--owner], make-owner <name>, remove-owner <name>, reset-password <name>, delete-user <name>, list, weeks, delete-week <id>");
+    console.log("Commands: add-user <name> [--owner], make-owner <name>, remove-owner <name>, reset-password <name>, delete-user <name>, list, weeks, handout-courses, handout-course <id> [--off], delete-week <id>");
 }
