@@ -134,8 +134,8 @@ Everything except `/api/stats`, `/api/signup`, `/api/login` and `GET /api/terms`
 | `GET /api/terms` | `{version, url, required, accepted}`: the terms' current version, whether they're switched on, and whether you're clear (`false` only when they're on and you haven't accepted; `null` when not logged in) |
 | `POST /api/terms` | `{accept: true, version}`: accept them (`409` if `version` isn't the current one) |
 | `GET /api/courses?q=&sort=recent\|popular` | Courses, with their weeks counted and the models used |
-| `GET /api/courses/:id` | A course and its weeks: topics, sections, levels, models, files, and end-of-course tests (`tests` kept with the course, each week's `courseTests`) |
-| `PUT /api/courses/:id/tests` | `{tests}`: replaces all your whole-course end-of-course tests on the course (`[]` takes them down); you need a week in it |
+| `GET /api/courses/:id` | A course and its weeks: topics, sections, levels, models, files, and end-of-course tests (`tests` kept with the course, each week's `courseTests`), and worksheets listed apart from them (`worksheets` on both) |
+| `PUT /api/courses/:id/tests` | `{tests}`: replaces all your whole-course end-of-course tests, cram papers and worksheets on the course (`[]` takes them down); you need a week in it |
 | `GET /api/courses/:id/tests/:testId` | One whole-course test, with its questions |
 | `DELETE /api/courses/:id/tests/:testId` | Take one down (its author or an admin) |
 | `POST /api/weeks[?replace=id]` | Publish a `.studyweek` (body `application/zip`). `409 {mergedInto}` when your copy was merged into another week: merge into that one instead |

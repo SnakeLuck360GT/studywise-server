@@ -304,6 +304,7 @@ function courseMenu(c) {
 
 /** "20 multiple choice and 2 written · medium" (courseTestText in the app). */
 const testText = (t) => {
+  if (t.kind === "worksheet") return `${t.essay} question${t.essay === 1 ? "" : "s"} · ${t.marks} marks`;
   const kinds = [t.mcq && `${t.mcq} multiple choice`, t.essay && `${t.essay} written`].filter(Boolean).join(" and ") || "No questions";
   return t.difficulty ? `${kinds} · ${t.difficulty}` : kinds;
 };
@@ -313,11 +314,11 @@ function testRow(c, t, cols) {
   const where = t.inWeek ? `comes with ${t.inWeek}` : t.weeks?.length ? `for ${t.weeks.join(", ")}` : "whole course";
   const actions = t.inWeek
     ? null
-    : menu([{ label: "Take down", danger: true, run: () => confirm(`Take the test “${t.name}” by ${t.author} off the marketplace? People who already added it keep their copy.`) && act(() => api(`/api/courses/${c.id}/tests/${t.id}`, { method: "DELETE" }), `Took down ${t.name}.`) }]);
+    : menu([{ label: "Take down", danger: true, run: () => confirm(`Take the ${t.kind === "worksheet" ? "worksheet" : "test"} “${t.name}” by ${t.author} off the marketplace? People who already added it keep their copy.`) && act(() => api(`/api/courses/${c.id}/tests/${t.id}`, { method: "DELETE" }), `Took down ${t.name}.`) }]);
   return el(
     "tr",
     { className: "child" },
-    el("td", { colSpan: cols - 3 }, el("div", { className: "child-name" }, el("span", { textContent: t.name }), badge(t.kind === "cram" ? "Cram paper" : "Test"), small(`By ${t.author} · ${t.kind === "cram" ? `${t.minutes ? `${t.minutes}-minute paper · ` : ""}` : `${where} · `}${testText(t)}`))),
+    el("td", { colSpan: cols - 3 }, el("div", { className: "child-name" }, el("span", { textContent: t.name }), badge(t.kind === "cram" ? "Cram paper" : t.kind === "worksheet" ? "Worksheet" : "Test"), small(`By ${t.author} · ${t.kind === "cram" ? `${t.minutes ? `${t.minutes}-minute paper · ` : ""}` : `${where} · `}${testText(t)}`))),
     el("td", { className: "num", textContent: t.inWeek ? "" : num(t.downloads ?? 0) }),
     el("td", { textContent: date(t.updatedAt ?? t.writtenAt) }),
     el("td", { className: "actions" }, actions),

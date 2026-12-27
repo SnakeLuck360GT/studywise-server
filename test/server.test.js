@@ -287,6 +287,17 @@ describe("site and app", () => {
     assert.equal(withPaper.data.tests.find((t) => t.name === "Test a").kind, undefined);
     assert.deepEqual((await call(`/api/courses/${courseId}/tests/${paper.id}`, { key: bob.key })).data.test.cram, { minutes: 45, answerMinutes: 32 });
 
+    // Worksheets too, listed apart from tests; one without mark points is left out.
+    const sheet = (id, over = {}) => ({ id, kind: "worksheet", name: `Sheet ${id}`, written_at: "2026-12-01T10:00:00.000Z", questions: [{ topic: "Light", q: "Show it.", answer: "Like so.", points: ["Method", "Answer"] }], ...over });
+    const sheets = await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("a"), sheet("s"), sheet("bad", { questions: [{ q: "No marks", answer: "", points: [] }] })] }, key: ann.key });
+    assert.equal(sheets.status, 200);
+    const listed = (await call(`/api/courses/${courseId}`, { key: bob.key })).data.course;
+    assert.deepEqual([listed.tests.map((t) => t.name), listed.testCount], [["Test a"], 1]);
+    assert.deepEqual(listed.worksheets.map((t) => [t.name, t.kind, t.essay, t.marks]), [["Sheet s", "worksheet", 1, 2]]);
+    assert.deepEqual((await call(`/api/courses/${courseId}/tests/${listed.worksheets[0].id}`, { key: bob.key })).data.test.questions[0].points, ["Method", "Answer"]);
+    const inWeek = (await post(ann.key, named("Week 1", { courseTests: [test("w", { weeks: ["Week 1"] }), sheet("w1", { weeks: ["Week 1"] })] }))).data.week;
+    assert.deepEqual([inWeek.courseTests.map((t) => t.name), inWeek.worksheets.map((t) => [t.name, t.author, t.marks])], [["Test w"], [["Sheet w1", "ann", 2]]]);
+
     // Sending again replaces all of yours (same id keeps its downloads); [] takes them down.
     const again = await call(`/api/courses/${courseId}/tests`, { method: "PUT", body: { tests: [test("a", { name: "Mock exam" })] }, key: ann.key });
     assert.deepEqual(again.data.tests.map((t) => [t.id, t.name, t.downloads]), [[id, "Mock exam", 1]]);

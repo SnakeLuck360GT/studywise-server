@@ -21,7 +21,7 @@ import { config } from "./lib/config.js";
 import { TERMS_VERSION, needsTerms, termsFree, termsRequired } from "./lib/terms.js";
 import { openDb } from "./lib/db.js";
 import { FINGERPRINT_VERSION, checkSourceFile, inspectWeek, signatureOf, similarity, weekCourseTestsOf, walkthroughTextOf, weekTestOf, weekWalkthroughOf, withWalkthrough } from "./lib/studyweek.js";
-import { MAX_TESTS, cleanTests, testKey, testSummary as courseTestSummary } from "./lib/courseTests.js";
+import { MAX_TESTS, cleanTests, isWorksheet, testKey, testSummary as courseTestSummary } from "./lib/courseTests.js";
 import { betterName, courseKey, likelySameCourse, sameCourse, weekNumber } from "./lib/courses.js";
 import { openCloud } from "./lib/cloud.js";
 import { REPORT_REASONS, openEvents } from "./lib/events.js";
@@ -204,7 +204,9 @@ function weekView(w, me) {
     // Its coding walkthroughs ({ steps, language, topics }: the week's own, and how many topics have one), which come with the week.
     walkthrough: w.walkthrough ?? null,
     // End-of-course tests that come with it (written for this week, or a whole-course test riding in it).
-    courseTests: (w.courseTests ?? []).map((t) => ({ ...t, author: w.owner })),
+    courseTests: (w.courseTests ?? []).filter((t) => !isWorksheet(t)).map((t) => ({ ...t, author: w.owner })),
+    // Worksheets that come with it, listed apart (see lib/courseTests.js).
+    worksheets: (w.courseTests ?? []).filter(isWorksheet).map((t) => ({ ...t, author: w.owner })),
     files: w.files,
     size: w.size,
     plannedWith: w.plannedWith,
@@ -259,7 +261,7 @@ function courseView(data, c, me) {
     // Week numbers an admin marked as having no content (no lectures), like reading week.
     noContent: noContentOf(c),
     // Whole-course tests kept with it.
-    testCount: (data.courseTests ?? []).filter((t) => t.courseId === c.id).length,
+    testCount: (data.courseTests ?? []).filter((t) => t.courseId === c.id && !isWorksheet(t)).length,
     // You've published a week of it.
     mine: Boolean(me && weeks.some((w) => w.owner === me.name)),
   };
@@ -297,7 +299,7 @@ async function tidyTestFiles() {
 const tidyTests = () => tidyTestFiles().catch((err) => console.error("Tidying test files failed:", err));
 
 /** A whole-course test as the app lists it. */
-const courseTestView = (t) => ({ id: t.key, name: t.name, author: t.owner, mcq: t.mcq, essay: t.essay, difficulty: t.difficulty, weeks: t.weeks ?? null, writtenAt: t.writtenAt, updatedAt: t.updatedAt, downloads: t.downloads ?? 0, ...(t.kind === "cram" ? { kind: "cram", minutes: t.minutes ?? null } : {}) });
+const courseTestView = (t) => ({ id: t.key, name: t.name, author: t.owner, mcq: t.mcq, essay: t.essay, difficulty: t.difficulty, weeks: t.weeks ?? null, writtenAt: t.writtenAt, updatedAt: t.updatedAt, downloads: t.downloads ?? 0, ...(t.kind === "cram" ? { kind: "cram", minutes: t.minutes ?? null } : {}), ...(isWorksheet(t) ? { kind: "worksheet", marks: t.marks ?? 0 } : {}) });
 
 // Who's asking: a session cookie (the site) or an API key (the app).
 
@@ -520,7 +522,7 @@ async function putCourseTests(req, res, me, courseId) {
   if (recent.length >= config.uploadsPerDay * 5) throw new HttpError(429, "That's a lot of test updates for one day. Try again tomorrow.");
   const body = await readJson(req, config.maxTestsBytes);
   if (!Array.isArray(body.tests)) throw new HttpError(400, "Send { tests: [...] }");
-  if (body.tests.length > MAX_TESTS) throw new HttpError(400, `A course can have at most ${MAX_TESTS} of your tests and cram papers`);
+  if (body.tests.length > MAX_TESTS) throw new HttpError(400, `A course can have at most ${MAX_TESTS} of your tests, cram papers and worksheets`);
   const tests = cleanTests(body.tests);
   const before = await db.read();
   // A message other than "Not found": the app reads that as this server not having the call.
@@ -554,7 +556,8 @@ async function putCourseTests(req, res, me, courseId) {
   });
   await tidyTests();
   const papers = saved.filter((t) => t.kind === "cram").length;
-  events.log(me.name, "tests", courseId, { course: before.courses.find((c) => c.id === courseId)?.name ?? "", tests: saved.length - papers, papers });
+  const worksheets = saved.filter(isWorksheet).length;
+  events.log(me.name, "tests", courseId, { course: before.courses.find((c) => c.id === courseId)?.name ?? "", tests: saved.length - papers - worksheets, papers, worksheets });
   json(res, 200, { tests: saved.map(courseTestView) });
 }
 
@@ -1868,7 +1871,7 @@ async function api(req, res, url) {
     const c = data.courses.find((x) => x.id === courseMatch[1]);
     if (!c) throw new HttpError(404, "That course isn't on the marketplace any more");
     const tests = (data.courseTests ?? []).filter((t) => t.courseId === c.id).sort((a, b) => a.writtenAt.localeCompare(b.writtenAt)).map(courseTestView);
-    return json(res, 200, { course: { ...courseView(data, c, me), weeks: courseWeeks(data, c).map((w) => weekView(w, me)), tests } });
+    return json(res, 200, { course: { ...courseView(data, c, me), weeks: courseWeeks(data, c).map((w) => weekView(w, me)), tests: tests.filter((t) => !isWorksheet(t)), worksheets: tests.filter(isWorksheet) } });
   }
 
   // Whole-course end-of-course tests: yours replaced all at once from the app, and each fetched with its questions.
